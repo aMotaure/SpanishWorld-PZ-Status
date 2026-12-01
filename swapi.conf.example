@@ -1,0 +1,23 @@
+{
+  "instance_root": "/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870",
+  "instance_name": "ProjectZomboid01",
+  "server_ini": "Zomboid/Server/SpanishWorld.ini",
+  "workshop_acf": "steamapps/workshop/appworkshop_108600.acf",
+  "query_host": "127.0.0.1",
+  "query_port": 16261,
+  "query_timeout_s": 2.5,
+  "schedule": {"tz": "Europe/Madrid", "hours": [0, 6, 12, 18]},
+  "state_dir": "/home/amp/swapi/state",
+  "output_path": "/home/amp/swapi/out/pz-status.json",
+  "status_key": "/home/amp/swapi/secrets/status_ed25519.key",
+  "lock_path": "/home/amp/swapi/.lock",
+  "key_id": "st1",
+  "unlisted_check_every_s": 600,
+  "last_wipe": null,
+  "git": {
+    "work_dir": "/home/amp/swapi/work",
+    "repo": "ssh://git@ssh.github.com:443/aMotaure/SpanishWorld-PZ-Status.git",
+    "branch": "live",
+    "deploy_key": "/home/amp/swapi/secrets/github_deploy"
+  }
+}
