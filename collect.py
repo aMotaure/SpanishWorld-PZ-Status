@@ -125,8 +125,8 @@ def gather(cfg: dict, now: dt.datetime | None = None) -> dict:
     server = {"state": state_name, "since": since or iso(now), "players": info.players if info else 0,
               "max_players": info.max_players if info else ini["max_players"],
               "game_version": rules.get("version", rules.get("gameversion", "desconocida"))[:40],
-              "mod_count": int(rules.get("modcount", ini["mod_count"])), "open": ini["open"],
-              "last_wipe": cfg.get("last_wipe")}
+              "mod_count": int(rules.get("modCount", ini["mod_count"])), "open": ini["open"],
+              "last_wipe": rules.get("lastWipe") or cfg.get("last_wipe")}
     checked = dt.datetime.fromtimestamp(int(workshop_cache.get("checked", now.timestamp())), UTC) if isinstance(
         workshop_cache, dict) else now
     return make_payload(seq=0, issued_at=now, server=server, restart=restart,

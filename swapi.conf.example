@@ -3,7 +3,7 @@
   "instance_name": "ProjectZomboid01",
   "server_ini": "Zomboid/Server/SpanishWorld.ini",
   "workshop_acf": "steamapps/workshop/appworkshop_108600.acf",
-  "query_host": "127.0.0.1",
+  "query_host": "192.168.1.92",
   "query_port": 16261,
   "query_timeout_s": 2.5,
   "schedule": {"tz": "Europe/Madrid", "hours": [0, 6, 12, 18]},
