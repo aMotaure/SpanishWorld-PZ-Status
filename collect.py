@@ -156,7 +156,7 @@ def run(config_path: str, dry_run: bool = False, force: bool = False) -> Path:
     last_players = metadata.get("players") if isinstance(metadata, dict) else None
     publish = force or materially_changed(previous if isinstance(previous, dict) else {}, payload)
     publish = publish or (payload["server"]["players"] != last_players and now - last_publish >= 300)
-    publish = publish or now - last_publish >= 21600
+    publish = publish or now - last_publish >= 300
     key = Path(cfg["status_key"]).expanduser().read_bytes()
     envelope = make_envelope(payload, cfg.get("key_id", "st1"), key)
     common.atomic_json(output, envelope, 0o600)
