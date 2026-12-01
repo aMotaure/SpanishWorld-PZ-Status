@@ -43,6 +43,11 @@ def materially_changed(old: dict, new: dict) -> bool:
     return stable(old) != stable(new)
 
 
+def _wipe(value: object) -> str | None:
+    text = str(value or "")
+    return iso(dt.datetime.fromtimestamp(int(text), UTC)) if text.isdigit() and int(text) > 0 else None
+
+
 def _read_json(path: Path, default: object) -> object:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -127,7 +132,7 @@ def gather(cfg: dict, now: dt.datetime | None = None) -> dict:
               "max_players": info.max_players if info else ini["max_players"],
               "game_version": rules.get("version", rules.get("gameversion", "desconocida"))[:40],
               "mod_count": int(rules.get("modCount", ini["mod_count"])), "open": ini["open"],
-              "last_wipe": rules.get("lastWipe") or cfg.get("last_wipe")}
+              "last_wipe": _wipe(rules.get("lastWipe")) or cfg.get("last_wipe")}
     checked = dt.datetime.fromtimestamp(int(workshop_cache.get("checked", now.timestamp())), UTC) if isinstance(
         workshop_cache, dict) else now
     return make_payload(seq=0, issued_at=now, server=server, restart=restart,
