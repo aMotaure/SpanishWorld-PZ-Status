@@ -44,7 +44,8 @@ def read_acf(path: str | Path) -> dict[str, int]:
         r'"(\d+)"\s*\{[^{}]*?"timeupdated"\s*"(\d+)"[^{}]*?\}', text, re.DOTALL)}
 
 
-def find_pz_process(proc_root: str | Path = "/proc", instance: str = "ProjectZomboid01") -> ProcessInfo | None:
+def find_pz_process(proc_root: str | Path = "/proc", instance: str = "ProjectZomboid01",
+                    server_name: str = "SpanishWorld") -> ProcessInfo | None:
     proc = Path(proc_root)
     boot = dt.datetime.now(UTC)
     try:
@@ -62,8 +63,11 @@ def find_pz_process(proc_root: str | Path = "/proc", instance: str = "ProjectZom
             continue
         try:
             cmdline = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
-            instance_marker = f"/instances/{instance}/"
-            if "zombie.network.GameServer" not in cmdline or instance_marker not in cmdline.replace("\\", "/"):
+            args = cmdline.split("\0")
+            in_instance = f"/instances/{instance}/" in cmdline.replace("\\", "/")
+            named = any(a == "-servername" and i + 1 < len(args) and args[i + 1] == server_name
+                        for i, a in enumerate(args))
+            if "zombie.network.GameServer" not in args or not (in_instance or named):
                 continue
             fields = (entry / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
             start_ticks = int(fields[19])

@@ -42,6 +42,21 @@ class SourcesTests(unittest.TestCase):
             self.assertIsNotNone(match)
             self.assertEqual(match.pid, 12)
 
+    def test_proc_matches_amp_container_by_server_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            for pid, cmdline in {
+                "20": b"/AMP/rust/RustDedicated\0-servername\0SpanishWorld\0",
+                "21": b"/AMP/project-zomboid/380870/jre64/bin/java\0zombie.network.GameServer\0-servername\0Otro\0",
+                "22": b"/AMP/project-zomboid/380870/jre64/bin/java\0zombie.network.GameServer\0-servername\0SpanishWorld\0",
+            }.items():
+                (proc / pid).mkdir()
+                (proc / pid / "cmdline").write_bytes(cmdline)
+                (proc / pid / "stat").write_text(f"{pid} (java) S " + "0 " * 18 + "100 0", encoding="ascii")
+            match = sources.find_pz_process(proc, "ProjectZomboid01", "SpanishWorld")
+            self.assertIsNotNone(match)
+            self.assertEqual(match.pid, 22)
+
     def test_next_restart_uses_madrid_dst(self) -> None:
         value = sources.next_restart(dt.datetime(2026, 3, 29, 0, 30, tzinfo=dt.timezone.utc), [0, 6, 12, 18])
         self.assertEqual(value, dt.datetime(2026, 3, 29, 4, 0, tzinfo=dt.timezone.utc))

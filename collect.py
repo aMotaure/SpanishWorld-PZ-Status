@@ -80,7 +80,8 @@ def gather(cfg: dict, now: dt.datetime | None = None) -> dict:
     ini = sources.read_ini(root / cfg.get("server_ini", "Zomboid/Server/SpanishWorld.ini"))
     acf_path = root / cfg.get("workshop_acf", "steamapps/workshop/appworkshop_108600.acf")
     installed = sources.read_acf(acf_path)
-    process = sources.find_pz_process(cfg.get("proc_root", "/proc"), cfg.get("instance_name", "ProjectZomboid01"))
+    process = sources.find_pz_process(cfg.get("proc_root", "/proc"), cfg.get("instance_name", "ProjectZomboid01"),
+                                     cfg.get("server_name", "SpanishWorld"))
     info = a2s.info(cfg["query_host"], int(cfg["query_port"]), float(cfg.get("query_timeout_s", 2.5)))
     rules = a2s.rules(cfg["query_host"], int(cfg["query_port"]), float(cfg.get("query_timeout_s", 2.5))) or {}
     maintenance, notices, manual = _load_control(state, now)
