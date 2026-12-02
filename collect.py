@@ -92,8 +92,8 @@ def gather(cfg: dict, now: dt.datetime | None = None) -> dict:
     maintenance, notices, manual = _load_control(state, now)
     loaded = _read_json(state / "cargado.json", {})
     since = iso(process.since) if process else None
-    if process and (not isinstance(loaded, dict) or loaded.get("loaded_at") != since):
-        loaded = {"loaded_at": since, "items": installed}
+    if process and (not isinstance(loaded, dict) or loaded.get("loaded_at") != since or not loaded.get("final")):
+        loaded = {"loaded_at": since, "items": installed, "final": bool(info)}
         common.atomic_json(state / "cargado.json", loaded)
     if not isinstance(loaded, dict) or not loaded.get("loaded_at"):
         loaded = {"loaded_at": iso(now), "items": installed}
