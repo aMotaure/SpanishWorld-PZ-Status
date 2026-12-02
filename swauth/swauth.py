@@ -42,6 +42,7 @@ class Config:
     norms: str = os.path.expanduser("~/swauth/normas.md")
     gallery: bool = False
     ranking_excluded: tuple[str, ...] = ()
+    swp_export: str = ""
 
 
 def load_config(path: str) -> Config:
@@ -69,6 +70,7 @@ def load_config(path: str) -> Config:
         norms=os.path.expanduser(values.get("norms", "~/swauth/normas.md")),
         gallery=values.get("gallery", "false").casefold() == "true",
         ranking_excluded=tuple(x.strip() for x in values.get("ranking_excluded", values.get("staff", "Motta")).split(",") if x.strip()),
+        swp_export=os.path.expanduser(values.get("swp_export", "")),
     )
 
 
@@ -88,8 +90,11 @@ class CommunityStore:
                ("muertes", ("deaths",), 1.0), ("distancia_km", ("distance", "totalKm"), 1.0),
                ("tiempo_jugado_horas", ("playMinutes",), 1 / 60))
 
-    def __init__(self, database, pzrank, excluded, cache_seconds=300):
-        self.database, self.pzrank = database, pzrank
+    SWP_FIELDS = {"titulo", "genero", "icono", "descripcion", "faccion", "tiempo", "vivo", "vivoMax",
+                  "muertes", "zombis", "mutantes", "bandidos", "km", "perks", "mayorPez", "ultimaConexion"}
+
+    def __init__(self, database, pzrank, excluded, cache_seconds=300, swp_export=""):
+        self.database, self.pzrank, self.swp_export = database, pzrank, swp_export
         self.excluded = {x.casefold() for x in excluded}
         self.cache_seconds, self.cached_at, self.cached_players = cache_seconds, 0.0, []
         Path(database).parent.mkdir(parents=True, exist_ok=True)
@@ -102,28 +107,77 @@ class CommunityStore:
     def players(self):
         if time.monotonic() - self.cached_at < self.cache_seconds:
             return self.cached_players
-        try:
-            raw = json.loads(Path(self.pzrank).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        self.cached_players = [p for p in raw.get("players", []) if isinstance(p, dict) and isinstance(p.get("name"), str)]
+        players = self._swp_players()
+        if players is None:
+            try:
+                raw = json.loads(Path(self.pzrank).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return []
+            players = [p for p in raw.get("players", []) if isinstance(p, dict) and isinstance(p.get("name"), str)]
+        self.cached_players = players
         self.cached_at = time.monotonic()
         return self.cached_players
 
+    def _swp_players(self):
+        if not self.swp_export:
+            return None
+        try:
+            raw = json.loads(Path(self.swp_export).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, dict) or raw.get("schema") != 1 or not isinstance(raw.get("players"), list):
+            return None
+        result = []
+        for player in raw["players"]:
+            if (not isinstance(player, dict) or not isinstance(player.get("usuario"), str) or
+                    not player["usuario"] or not self.SWP_FIELDS.issubset(player)):
+                return None
+            result.append(player)
+        return result
+
+    @staticmethod
+    def _name(player):
+        return player.get("usuario", player.get("name", ""))
+
+    @staticmethod
+    def _swp_metric(player, key):
+        if "usuario" not in player:
+            return None
+        mapping = {"zombis": "zombis", "horas_sobrevividas": "vivo", "muertes": "muertes",
+                   "distancia_km": "km", "tiempo_jugado_horas": "tiempo"}
+        value = player.get(mapping[key], 0)
+        if key == "tiempo_jugado_horas":
+            value = float(value) / 3600
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
     def profile(self, name):
-        player = next((p for p in self.players() if p["name"].casefold() == name.casefold()), None)
+        player = next((p for p in self.players() if self._name(p).casefold() == name.casefold()), None)
         if not player:
             return None
-        result = {"jugador": re.sub(r"[\x00-\x1f<>]", "", player["name"])[:48]}
+        result = {"jugador": re.sub(r"[\x00-\x1f<>]", "", self._name(player))[:48]}
+        if "usuario" in player:
+            fish = player.get("mayorPez") or {}
+            result.update({
+                "titulo": str(player.get("titulo", ""))[:80], "genero": str(player.get("genero", ""))[:20],
+                "icono": str(player.get("icono", ""))[:80], "descripcion": str(player.get("descripcion", ""))[:300],
+                "faccion": str(player.get("faccion", ""))[:80], "horas_sobrevividas": round(float(player.get("vivo", 0)), 2),
+                "max_horas_sobrevividas": round(float(player.get("vivoMax", 0)), 2), "muertes": int(player.get("muertes", 0)),
+                "zombis": int(player.get("zombis", 0)), "mutantes": int(player.get("mutantes", 0)),
+                "bandidos": int(player.get("bandidos", 0)), "distancia_km": round(float(player.get("km", 0)), 2),
+                "tiempo_jugado_horas": round(float(player.get("tiempo", 0)) / 3600, 2),
+                "perks": player.get("perks", {}), "mayor_pez": {"cm": int(fish.get("cm", 0)), "nombre": str(fish.get("nombre", ""))[:80]},
+                "ultima_conexion": int(player.get("ultimaConexion", 0)),
+            })
+            return result
         for key, path, factor in self.METRICS:
             result[key] = round(_metric(player, *path) * factor, 2)
         return result
 
     def ranking(self, own_name):
         categories = {}
-        players = [p for p in self.players() if p["name"].casefold() not in self.excluded]
+        players = [p for p in self.players() if self._name(p).casefold() not in self.excluded]
         for key, path, factor in self.METRICS:
-            rows = sorted(((p["name"], round(_metric(p, *path) * factor, 2)) for p in players), key=lambda x: (-x[1], x[0].casefold()))
+            rows = sorted(((self._name(p), round(self._swp_metric(p, key) if self._swp_metric(p, key) is not None else _metric(p, *path) * factor, 2)) for p in players), key=lambda x: (-x[1], x[0].casefold()))
             ranked = [{"posicion": i + 1, "jugador": n, "valor": v} for i, (n, v) in enumerate(rows)]
             own = next((row for row in ranked if row["jugador"].casefold() == own_name.casefold()), None)
             categories[key] = {"top": ranked[:25], "yo": own, "total": len(ranked)}
@@ -366,7 +420,7 @@ class App:
         self.rate = RateLimiter()
         self.hours = HoursCache(config.logs, config.cache_seconds)
         self.mods = ModsStore(config.mods_database, config.ini)
-        self.community = CommunityStore(config.community_database, config.pzrank, config.ranking_excluded, min(config.cache_seconds, 300))
+        self.community = CommunityStore(config.community_database, config.pzrank, config.ranking_excluded, min(config.cache_seconds, 300), config.swp_export)
         self.cache_thread = None
         if start_cache:
             self.cache_thread = threading.Thread(target=self.hours.run, daemon=True)
@@ -515,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/v1/clasificacion":
                 self._json(200, self.app.community.ranking(username)); return
             if path == "/v1/ficha":
-                target = value.get("jugador")
+                target = value.get("jugador") or username
                 if not isinstance(target, str) or not 1 <= len(target) <= 48: raise ValueError("invalid_player")
                 own = target.casefold() == username.casefold()
                 if not own and not self.app.community.visible(target.casefold()):

@@ -41,11 +41,19 @@ class SWAuthTests(unittest.TestCase):
             {"name": "Ana", "global": {"zombies": 40, "survivalHours": 2, "deaths": 3,
               "distance": {"totalKm": 3}, "playMinutes": 60}}
         ]}), encoding="utf-8")
+        self.swp_export = root / "SWP_export.json"
+        self.swp_export.write_text(json.dumps({"schema": 1, "players": [{
+            "usuario": "Ana", "titulo": "Guardiana", "genero": "f", "icono": "b_rosa",
+            "descripcion": "Exploradora", "faccion": "San Valdes", "tiempo": 7200,
+            "vivo": 48, "vivoMax": 72, "muertes": 4, "zombis": 99, "mutantes": 3,
+            "bandidos": 2, "km": 12.5, "perks": {"Aiming": 6},
+            "mayorPez": {"cm": 81, "nombre": "Lucio"}, "ultimaConexion": 1770000000
+        }]}), encoding="utf-8")
         self.norms = root / "normas.md"
         self.community_db = root / "community.db"
         cfg = swauth.Config(str(self.db), str(self.logs), "SpanishWorld", "127.0.0.1", 0, 2048, 2.0, 600,
                             str(self.mods_db), str(self.ini), 50.0, ("Motta",), str(self.pzrank),
-                            str(self.community_db), str(self.norms), False, ("Motta",))
+                            str(self.community_db), str(self.norms), False, ("Motta",), str(self.swp_export))
         self.app = swauth.App(cfg, log_stream=self.log_output, start_cache=False)
         self.server = swauth.make_server(cfg, self.app)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -241,13 +249,23 @@ class SWAuthTests(unittest.TestCase):
         con.execute("INSERT INTO whitelist VALUES(?, ?, ?, ?, ?)", ("Ana", "h", "SpanishWorld", "", "765"))
         con.commit(); con.close()
         own = self.request("/v1/ficha", {"username": "Ana", "hash": "h", "jugador": "Ana"})
-        self.assertEqual(own[1]["ficha"]["zombis"], 40)
+        self.assertEqual(own[1]["ficha"]["zombis"], 99)
+        self.assertEqual(own[1]["ficha"]["perks"], {"Aiming": 6})
+        self.assertEqual(own[1]["ficha"]["mayor_pez"]["cm"], 81)
         hidden = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
         self.assertEqual((hidden[0], hidden[1]["error"]), (403, "profile_hidden"))
         self.assertEqual(self.request("/v1/ficha/visibilidad", {"username": "Ana", "hash": "h", "mostrar": True})[1], {"ok": True, "mostrar": True})
         shown = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
-        self.assertEqual(shown[1]["ficha"]["tiempo_jugado_horas"], 1.0)
-        self.assertNotIn("x", json.dumps(shown[1]))
+        self.assertEqual(shown[1]["ficha"]["tiempo_jugado_horas"], 2.0)
+        self.assertNotIn("x", shown[1]["ficha"])
+        self.assertNotIn("y", shown[1]["ficha"])
+
+    def test_export_swp_invalido_recurre_a_pzrank(self):
+        self.swp_export.write_text('{"players":[{"usuario":"Ana","x":10}]}', encoding="utf-8")
+        self.app.community.cached_at = 0
+        profile = self.app.community.profile("Ana")
+        self.assertEqual(profile["zombis"], 40)
+        self.assertNotIn("x", profile)
 
     def test_normas_y_galeria_apagada(self):
         self.assertEqual(self.request("/v1/normas", {"username": "Motta", "hash": "hash-correcto"})[1]["texto"], "Aun no publicadas")

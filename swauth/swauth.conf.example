@@ -11,6 +11,7 @@ ini=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid
 min_hours=50
 staff=Motta
 pzrank=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Lua/PzRank_export.json
+swp_export=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Lua/SWP_export.json
 community_database=~/swauth/community.db
 norms=~/swauth/normas.md
 ranking_excluded=Motta
