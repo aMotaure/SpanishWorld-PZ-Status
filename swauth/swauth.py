@@ -438,6 +438,27 @@ def perk_stats(log_root, season_start):
     return result
 
 
+def online_now(log_root):
+    opened = {}
+    events = []
+    for path in Path(log_root).glob("*connections.txt"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as source:
+                for line in source:
+                    match = LINE_RE.search(line)
+                    if match and (match.group("message") == "player-connect" or match.group("message") in CLOSE_MESSAGES):
+                        stamp = datetime.datetime.strptime(match.group("stamp"), "%d-%m-%y %H:%M:%S.%f")
+                        events.append((stamp, match.group("username"), match.group("message")))
+        except OSError:
+            continue
+    for _, name, message in sorted(events, key=lambda item: item[0]):
+        if message == "player-connect":
+            opened[name.casefold()] = name
+        else:
+            opened.pop(name.casefold(), None)
+    return sorted(opened.values(), key=str.casefold)
+
+
 def calculate_hours(log_root: str | os.PathLike[str]) -> dict[str, float]:
     events: list[tuple[datetime.datetime, str, str]] = []
     root = Path(log_root)
@@ -587,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar",
-                   "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas"}
+                   "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas", "/v1/conectados"}
         if self.app.config.gallery:
             allowed.update({"/v1/galeria/lista", "/v1/galeria/anadir", "/v1/galeria/borrar"})
         if path not in allowed:
@@ -665,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(value.get("mostrar"), bool): raise ValueError("invalid_visibility")
                 self.app.community.set_visible(username.casefold(), value["mostrar"])
                 self._json(200, {"ok": True, "mostrar": value["mostrar"]}); return
+            if path == "/v1/conectados":
+                self._json(200, {"jugadores": online_now(self.app.config.logs)[:128]}); return
             if path == "/v1/normas":
                 try: text = Path(self.app.config.norms).read_text(encoding="utf-8")[:100000]
                 except OSError: text = "Aun no publicadas"

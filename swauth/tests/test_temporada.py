@@ -39,6 +39,14 @@ class TemporadaTest(unittest.TestCase):
             self.assertEqual((data["perks"], data["hours"]), ({"Cooking": 2, "Axe": 3}, 44))
             self.assertNotIn("100", str(data))
 
+    def test_conectados_solo_los_que_no_se_han_ido(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            (logs / "a_connections.txt").write_text(
+                con("07-11-26 10:00:00.000", "player-connect", "Ana") + con("07-11-26 10:01:00.000", "player-connect", "Bob")
+                + con("07-11-26 10:02:00.000", "connection-lost", "Bob"), encoding="utf-8")
+            self.assertEqual(swauth.online_now(logs), ["Ana"])
+
 
 if __name__ == "__main__":
     unittest.main()
