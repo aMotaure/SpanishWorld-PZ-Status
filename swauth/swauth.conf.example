@@ -19,3 +19,4 @@ gallery=false
 death_state=~/swauth/deaths-state.json
 # Debe verificarse contra el log real antes de activar publicaciones.
 death_regex=\]\s+user\s+(?P<player>.{1,48}?)\s+died at\s+\(
+season_start=2026-11-06 17:57

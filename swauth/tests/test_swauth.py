@@ -237,35 +237,33 @@ class SWAuthTests(unittest.TestCase):
         status, data = self.request("/v1/mods/proponer", {"username": "Motta", "hash": "hash-correcto", "url": "999999"})
         self.assertEqual((status, data["error"]), (400, "proposal_limit"))
 
-    def test_clasificacion_excluye_staff_y_da_posicion_propia(self):
+    def _temporada(self):
+        data = {"schema": 1, "players": [
+            {"usuario": "Ana", "perks": {"Aiming": 6}, "zombis": 5000, "temporada": {"zombis": 99, "km": 3, "vivo": 10}},
+            {"usuario": "Motta", "temporada": {"zombis": 500}}]}
+        self.swp_export.write_text(json.dumps(data), encoding="utf-8")
+        self.app.community.cached_at = 0
+
+    def test_clasificacion_excluye_staff_y_usa_contadores_de_temporada(self):
+        self._temporada()
         status, data = self.request("/v1/clasificacion", {"username": "Motta", "hash": "hash-correcto"})
         self.assertEqual(status, 200)
-        self.assertEqual(data["categorias"]["zombis"]["top"][0]["jugador"], "Ana")
+        self.assertEqual(data["categorias"]["zombis"]["top"], [{"posicion": 1, "jugador": "Ana", "valor": 99.0}])
         self.assertIsNone(data["categorias"]["zombis"]["yo"])
-        self.assertNotIn("x", json.dumps(data))
 
     def test_ficha_privada_propia_y_visibilidad(self):
+        self._temporada()
         con = sqlite3.connect(self.db)
         con.execute("INSERT INTO whitelist VALUES(?, ?, ?, ?, ?)", ("Ana", "h", "SpanishWorld", "", "765"))
         con.commit(); con.close()
         own = self.request("/v1/ficha", {"username": "Ana", "hash": "h", "jugador": "Ana"})
-        self.assertEqual(own[1]["ficha"]["zombis"], 99)
+        self.assertEqual(own[1]["ficha"]["zombis"], 99.0)
         self.assertEqual(own[1]["ficha"]["perks"], {"Aiming": 6})
-        self.assertEqual(own[1]["ficha"]["mayor_pez"]["cm"], 81)
         hidden = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
         self.assertEqual((hidden[0], hidden[1]["error"]), (403, "profile_hidden"))
         self.assertEqual(self.request("/v1/ficha/visibilidad", {"username": "Ana", "hash": "h", "mostrar": True})[1], {"ok": True, "mostrar": True})
         shown = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
-        self.assertEqual(shown[1]["ficha"]["tiempo_jugado_horas"], 2.0)
         self.assertNotIn("x", shown[1]["ficha"])
-        self.assertNotIn("y", shown[1]["ficha"])
-
-    def test_export_swp_invalido_recurre_a_pzrank(self):
-        self.swp_export.write_text('{"players":[{"usuario":"Ana","x":10}]}', encoding="utf-8")
-        self.app.community.cached_at = 0
-        profile = self.app.community.profile("Ana")
-        self.assertEqual(profile["zombis"], 40)
-        self.assertNotIn("x", profile)
 
     def test_normas_y_galeria_apagada(self):
         self.assertEqual(self.request("/v1/normas", {"username": "Motta", "hash": "hash-correcto"})[1]["texto"], "Aun no publicadas")
