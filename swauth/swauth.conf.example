@@ -6,3 +6,7 @@ port=8765
 max_body=2048
 socket_timeout=5
 cache_seconds=600
+mods_database=~/swauth/mods.db
+ini=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Server/SpanishWorld.ini
+min_hours=50
+staff=Motta

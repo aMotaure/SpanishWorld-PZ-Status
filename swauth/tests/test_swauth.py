@@ -9,6 +9,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,11 @@ class SWAuthTests(unittest.TestCase):
         self.logs = root / "Logs"
         self.logs.mkdir()
         self.log_output = io.StringIO()
-        cfg = swauth.Config(str(self.db), str(self.logs), "SpanishWorld", "127.0.0.1", 0, 2048, 2.0, 600)
+        self.mods_db = root / "mods.db"
+        self.ini = root / "SpanishWorld.ini"
+        self.ini.write_text("WorkshopItems=123;999\n", encoding="utf-8")
+        cfg = swauth.Config(str(self.db), str(self.logs), "SpanishWorld", "127.0.0.1", 0, 2048, 2.0, 600,
+                            str(self.mods_db), str(self.ini), 50.0, ("Motta",))
         self.app = swauth.App(cfg, log_stream=self.log_output, start_cache=False)
         self.server = swauth.make_server(cfg, self.app)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -52,6 +57,13 @@ class SWAuthTests(unittest.TestCase):
                 return response.status, json.loads(response.read())
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read())
+
+    def add_mod(self, workshop_id):
+        con = sqlite3.connect(self.mods_db)
+        con.execute("INSERT INTO mods(workshop_id,titulo,url,autor,identidad,fecha) VALUES(?,?,?,?,?,?)",
+                    (workshop_id, "Prueba", "https://steamcommunity.com/sharedfiles/filedetails/?id=" + workshop_id,
+                     "Motta", "motta", "2026-12-02"))
+        con.commit(); con.close()
 
     def test_salud_y_cuenta(self):
         status, data = self.request("/v1/salud")
@@ -130,6 +142,80 @@ class SWAuthTests(unittest.TestCase):
         self.assertIn('pkill -f "$install_dir/cloudflared tunnel --no-autoupdate', uninstall)
         self.assertIn(': > "$log"', runner)
         self.assertIn("exec \"$install_dir/cloudflared\" tunnel --no-autoupdate --url http://127.0.0.1:8765", runner)
+
+    def test_lista_permisos_y_bd_del_juego_solo_lectura(self):
+        calls = []
+        original = sqlite3.connect
+        def traced(database, *args, **kwargs):
+            calls.append((str(database), kwargs.copy()))
+            return original(database, *args, **kwargs)
+        with mock.patch.object(swauth.sqlite3, "connect", side_effect=traced):
+            status, data = self.request("/v1/mods/lista", {"username": "Motta", "hash": "hash-correcto"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["yo"]["staff"])
+        self.assertTrue(data["yo"]["puede"])
+        self.assertEqual(data["mods"], [])
+        self.assertTrue(any("mode=ro" in database and options.get("uri") is True for database, options in calls))
+
+    def test_usuario_sin_50_horas_solo_puede_listar(self):
+        con = sqlite3.connect(self.db)
+        con.execute("INSERT INTO whitelist VALUES(?, ?, ?, ?, ?)", ("Ana", "h", "SpanishWorld", "", "765"))
+        con.commit(); con.close()
+        self.assertEqual(self.request("/v1/mods/lista", {"username": "Ana", "hash": "h"})[0], 200)
+        status, data = self.request("/v1/mods/votar", {"username": "Ana", "hash": "h", "id": 1, "voto": 1})
+        self.assertEqual((status, data["error"]), (403, "insufficient_hours"))
+        status, data = self.request("/v1/mods/estado", {"username": "Ana", "hash": "h", "id": 1,
+                                                         "estado": "aceptado", "motivo": "no"})
+        self.assertEqual((status, data["error"]), (403, "staff_only"))
+
+    def test_un_voto_por_steamid_y_staff_cambia_estado(self):
+        self.add_mod("123")
+        self.request("/v1/mods/votar", {"username": "Motta", "hash": "hash-correcto", "id": 1, "voto": 1})
+        self.request("/v1/mods/votar", {"username": "Motta", "hash": "hash-correcto", "id": 1, "voto": -1})
+        data = self.request("/v1/mods/lista", {"username": "Motta", "hash": "hash-correcto"})[1]
+        self.assertEqual((data["mods"][0]["a_favor"], data["mods"][0]["en_contra"]), (0, 1))
+        self.assertEqual(self.request("/v1/mods/estado", {"username": "Motta", "hash": "hash-correcto", "id": 1,
+                                                          "estado": "estudio", "motivo": "Revisando"})[0], 200)
+
+    def test_propuesta_valida_steam_y_rechaza_url_invalida(self):
+        self.assertEqual(self.request("/v1/mods/proponer", {"username": "Motta", "hash": "hash-correcto", "url": "https://evil.test/1"})[1]["error"], "invalid_url")
+        payload = {"response": {"publishedfiledetails": [{"consumer_app_id": 108600, "file_type": 0,
+                   "title": "Mod seguro", "preview_url": "https://images.steamusercontent.com/a.jpg", "subscriptions": 12, "tags": []}]}}
+        response = mock.MagicMock(); response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        original = urllib.request.urlopen
+        def fake_open(req, *args, **kwargs):
+            return response if req.full_url.startswith("https://api.steampowered.com/") else original(req, *args, **kwargs)
+        with mock.patch.object(swauth.urllib.request, "urlopen", side_effect=fake_open):
+            status, data = self.request("/v1/mods/proponer", {"username": "Motta", "hash": "hash-correcto", "url": "123456"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+
+    def test_identidad_steam_comparte_un_solo_voto(self):
+        con = sqlite3.connect(self.db)
+        con.executemany("INSERT INTO whitelist VALUES(?, ?, ?, ?, ?)", [("A", "a", "SpanishWorld", "", "765"), ("B", "b", "SpanishWorld", "", "765")])
+        con.commit(); con.close(); self.app.hours.values = {"a": 50, "b": 50}
+        self.add_mod("555")
+        self.request("/v1/mods/votar", {"username": "A", "hash": "a", "id": 1, "voto": 1})
+        self.request("/v1/mods/votar", {"username": "B", "hash": "b", "id": 1, "voto": -1})
+        data = self.request("/v1/mods/lista", {"username": "A", "hash": "a"})[1]
+        self.assertEqual((data["mods"][0]["a_favor"], data["mods"][0]["en_contra"]), (0, 1))
+
+    def test_limite_diario_de_comentarios(self):
+        self.add_mod("777")
+        for number in range(20):
+            self.app.mods.comment(1, "765", "Ana", f"Comentario {number}")
+        with self.assertRaisesRegex(ValueError, "comment_limit"):
+            self.app.mods.comment(1, "765", "Ana", "Uno más")
+
+    def test_limite_de_tres_propuestas_diarias(self):
+        today = swauth.datetime.date.today().isoformat()
+        con = sqlite3.connect(self.mods_db)
+        for number in range(3):
+            con.execute("INSERT INTO mods(workshop_id,titulo,url,autor,identidad,fecha) VALUES(?,?,?,?,?,?)",
+                        (f"90{number}", "Prueba", "https://steamcommunity.com/", "Motta", "motta", today))
+        con.commit(); con.close()
+        status, data = self.request("/v1/mods/proponer", {"username": "Motta", "hash": "hash-correcto", "url": "999999"})
+        self.assertEqual((status, data["error"]), (400, "proposal_limit"))
 
 
 if __name__ == "__main__":

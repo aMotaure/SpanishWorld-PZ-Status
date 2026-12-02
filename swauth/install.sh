@@ -9,7 +9,14 @@ cp "$src_dir/run_tunnel.sh" "$install_dir/run_tunnel.sh"
 if [ ! -f "$install_dir/swauth.conf" ]; then
     cp "$src_dir/swauth.conf.example" "$install_dir/swauth.conf"
 fi
+while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key=${line%%=*}
+    grep -q "^${key}=" "$install_dir/swauth.conf" || printf '%s\n' "$line" >> "$install_dir/swauth.conf"
+done < "$src_dir/swauth.conf.example"
 chmod 700 "$install_dir" "$install_dir/swauth.py" "$install_dir/run_tunnel.sh"
+
+pkill -f "$install_dir/swauth.py" 2>/dev/null || true
 
 marker="# swauth-managed"
 command="flock -n $install_dir/swauth.lock python3 $install_dir/swauth.py --config $install_dir/swauth.conf >>$install_dir/swauth.log 2>&1"
@@ -21,4 +28,5 @@ tunnel_job="* * * * * test ! -f $install_dir/tunnel.log || test \$(wc -c <$insta
 current=$(crontab -l 2>/dev/null || true)
 clean=$(printf '%s\n' "$current" | grep -v "$marker" || true)
 printf '%s\n%s\n%s\n%s\n%s\n' "$clean" "$boot" "$job" "$tunnel_boot" "$tunnel_job" | crontab -
-echo "Instalado en $install_dir. Revisa swauth.conf antes de iniciarlo."
+nohup sh -c "$command" >/dev/null 2>&1 &
+echo "Instalado y reiniciado en $install_dir."

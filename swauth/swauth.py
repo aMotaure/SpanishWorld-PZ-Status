@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import dataclasses
 import datetime
 import hmac
@@ -14,6 +15,9 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +33,10 @@ class Config:
     max_body: int = 2048
     socket_timeout: float = 5.0
     cache_seconds: int = 600
+    mods_database: str = os.path.expanduser("~/swauth/mods.db")
+    ini: str = ""
+    min_hours: float = 50.0
+    staff: tuple[str, ...] = ("Motta",)
 
 
 def load_config(path: str) -> Config:
@@ -48,7 +56,106 @@ def load_config(path: str) -> Config:
         max_body=int(values.get("max_body", "2048")),
         socket_timeout=float(values.get("socket_timeout", "5")),
         cache_seconds=int(values.get("cache_seconds", "600")),
+        mods_database=os.path.expanduser(values.get("mods_database", "~/swauth/mods.db")),
+        ini=values.get("ini", ""), min_hours=float(values.get("min_hours", "50")),
+        staff=tuple(x.strip() for x in values.get("staff", "Motta").split(",") if x.strip()),
     )
+
+
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+WORKSHOP_RE = re.compile(r"^(?:\d+|https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?id=\d+(?:&[^\s]*)?)$")
+
+
+class ModsStore:
+    def __init__(self, path: str, ini: str):
+        self.path, self.ini = path, ini
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        con = self.connect()
+        try:
+            con.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS mods(id INTEGER PRIMARY KEY, workshop_id TEXT UNIQUE, titulo TEXT, url TEXT,
+              preview_url TEXT, subs INTEGER DEFAULT 0, tags TEXT DEFAULT '[]', build TEXT DEFAULT '', estado TEXT DEFAULT 'pendiente',
+              motivo TEXT DEFAULT '', autor TEXT, identidad TEXT, fecha TEXT);
+            CREATE TABLE IF NOT EXISTS votos(mod_id INTEGER, identidad TEXT, voto INTEGER, PRIMARY KEY(mod_id, identidad));
+            CREATE TABLE IF NOT EXISTS comentarios(id INTEGER PRIMARY KEY, mod_id INTEGER, identidad TEXT, autor TEXT, texto TEXT, fecha TEXT);
+            """)
+            con.commit()
+        finally:
+            con.close()
+
+    def connect(self):
+        con = sqlite3.connect(self.path, timeout=5)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def installed(self):
+        try:
+            for line in Path(self.ini).read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("WorkshopItems="):
+                    return set(line.partition("=")[2].split(";"))
+        except OSError:
+            pass
+        return set()
+
+    def list(self, identity):
+        installed = self.installed()
+        with contextlib.closing(self.connect()) as con, con:
+            rows = con.execute("""SELECT m.*,
+              SUM(CASE WHEN v.voto=1 THEN 1 ELSE 0 END) a_favor, SUM(CASE WHEN v.voto=-1 THEN 1 ELSE 0 END) en_contra,
+              MAX(CASE WHEN v.identidad=? THEN v.voto ELSE 0 END) mi_voto,
+              (SELECT COUNT(*) FROM comentarios c WHERE c.mod_id=m.id) n_comentarios
+              FROM mods m LEFT JOIN votos v ON v.mod_id=m.id GROUP BY m.id ORDER BY m.id DESC LIMIT 200""", (identity,)).fetchall()
+            result=[]
+            for row in rows:
+                d=dict(row); d["tags"]=json.loads(d["tags"] or "[]"); d["ya_instalado"]=d["workshop_id"] in installed
+                d["comentarios"]=[dict(x) for x in con.execute("SELECT id,autor,texto,fecha FROM comentarios WHERE mod_id=? ORDER BY id DESC LIMIT 20",(d["id"],))]
+                d.pop("workshop_id",None); d.pop("identidad",None); result.append(d)
+            return result
+
+    def vote(self, mod_id, identity, vote):
+        with contextlib.closing(self.connect()) as con, con:
+            if vote == 0: con.execute("DELETE FROM votos WHERE mod_id=? AND identidad=?",(mod_id,identity))
+            else: con.execute("INSERT INTO votos VALUES(?,?,?) ON CONFLICT(mod_id,identidad) DO UPDATE SET voto=excluded.voto",(mod_id,identity,vote))
+
+    def comment(self, mod_id, identity, author, text):
+        day=datetime.date.today().isoformat()
+        with contextlib.closing(self.connect()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT COUNT(*) FROM comentarios WHERE identidad=? AND fecha LIKE ?",(identity,day+"%",)).fetchone()[0] >= 20: raise ValueError("comment_limit")
+            con.execute("INSERT INTO comentarios(mod_id,identidad,autor,texto,fecha) VALUES(?,?,?,?,?)",(mod_id,identity,author,text,datetime.datetime.now().isoformat()))
+
+    def state(self, mod_id, state, reason):
+        with contextlib.closing(self.connect()) as con, con: con.execute("UPDATE mods SET estado=?,motivo=? WHERE id=?",(state,reason,mod_id))
+
+    def delete(self, mod_id=None, comment_id=None):
+        with contextlib.closing(self.connect()) as con, con:
+            if comment_id is not None: con.execute("DELETE FROM comentarios WHERE id=?",(comment_id,))
+            else: con.execute("DELETE FROM comentarios WHERE mod_id=?",(mod_id,)); con.execute("DELETE FROM votos WHERE mod_id=?",(mod_id,)); con.execute("DELETE FROM mods WHERE id=?",(mod_id,))
+
+    def propose(self, raw, identity, author):
+        if not isinstance(raw,str) or not WORKSHOP_RE.fullmatch(raw): raise ValueError("invalid_url")
+        wid = raw if raw.isdigit() else urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query).get("id",[""])[0]
+        with contextlib.closing(self.connect()) as con, con:
+            old=con.execute("SELECT id FROM mods WHERE workshop_id=?",(wid,)).fetchone()
+            if old: return old[0]
+            day=datetime.date.today().isoformat()
+            if con.execute("SELECT COUNT(*) FROM mods WHERE identidad=? AND fecha LIKE ?",(identity,day+"%",)).fetchone()[0]>=3: raise ValueError("proposal_limit")
+        data=urllib.parse.urlencode({"itemcount":"1","publishedfileids[0]":wid}).encode()
+        req=urllib.request.Request("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/",data=data,method="POST")
+        with urllib.request.urlopen(req,timeout=5) as response: value=json.loads(response.read(262145))
+        item=value["response"]["publishedfiledetails"][0]
+        if int(item.get("consumer_app_id", 0)) != 108600 or int(item.get("file_type", -1)) == 2 or int(item.get("result", 1)) != 1: raise ValueError("invalid_workshop_item")
+        tags=[x.get("tag","") for x in item.get("tags",[]) if x.get("tag")]
+        build=next((x for x in tags if x.casefold().startswith("build ")), "")
+        with contextlib.closing(self.connect()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            old=con.execute("SELECT id FROM mods WHERE workshop_id=?",(wid,)).fetchone()
+            if old: return old[0]
+            if con.execute("SELECT COUNT(*) FROM mods WHERE identidad=? AND fecha LIKE ?",(identity,datetime.date.today().isoformat()+"%",)).fetchone()[0]>=3: raise ValueError("proposal_limit")
+            cur=con.execute("INSERT INTO mods(workshop_id,titulo,url,preview_url,subs,tags,build,autor,identidad,fecha) VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (wid,item.get("title",wid),"https://steamcommunity.com/sharedfiles/filedetails/?id="+wid,item.get("preview_url",""),int(item.get("subscriptions",0)),json.dumps(tags),build,author,identity,datetime.datetime.now().isoformat()))
+            return cur.lastrowid
 
 
 class RateLimiter:
@@ -173,6 +280,7 @@ class App:
         self.log_stream = log_stream or sys.stdout
         self.rate = RateLimiter()
         self.hours = HoursCache(config.logs, config.cache_seconds)
+        self.mods = ModsStore(config.mods_database, config.ini)
         self.cache_thread = None
         if start_cache:
             self.cache_thread = threading.Thread(target=self.hours.run, daemon=True)
@@ -186,11 +294,12 @@ class App:
               file=self.log_stream, flush=True)
 
     def check(self, username: str, pwd_hash: str) -> dict:
+        """Autentica abriendo siempre la base de datos del juego con mode=ro."""
         uri = Path(self.config.database).resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=self.config.socket_timeout)
         try:
             row = con.execute(
-                "SELECT password FROM whitelist WHERE LOWER(username)=LOWER(?) AND world=? LIMIT 1",
+                "SELECT password, steamid FROM whitelist WHERE LOWER(username)=LOWER(?) AND world=? LIMIT 1",
                 (username, self.config.world)).fetchone()
         finally:
             con.close()
@@ -198,7 +307,8 @@ class App:
             return {"result": "no_user"}
         if not hmac.compare_digest(str(row[0]), pwd_hash):
             return {"result": "bad_password"}
-        return {"result": "ok", "hours": self.hours.get(username)}
+        return {"result": "ok", "hours": self.hours.get(username),
+                "identity": str(row[1]) if row[1] else username.casefold()}
 
 
 class Server(ThreadingHTTPServer):
@@ -251,7 +361,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self._limited():
             return
-        if urlsplit(self.path).path != "/v1/cuenta":
+        path = urlsplit(self.path).path
+        allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar"}
+        if path not in allowed:
             self._json(404, {"error": "not_found"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -282,12 +394,15 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             self._json(400, {"error": "invalid_json"})
             return
-        if (not isinstance(value, dict) or set(value) != {"username", "hash"} or
+        if (not isinstance(value, dict) or not {"username", "hash"}.issubset(value) or
                 not isinstance(value["username"], str) or not isinstance(value["hash"], str) or
                 not 1 <= len(value["username"]) <= 32 or not 1 <= len(value["hash"]) <= 128):
             self._json(400, {"error": "invalid_request"})
             return
         username = value["username"]
+        if path == "/v1/cuenta" and set(value) != {"username", "hash"}:
+            self._json(400, {"error": "invalid_request"})
+            return
         retry = self.app.rate.user_retry(username)
         if retry is not None:
             self.app.log("rate_user", username)
@@ -302,7 +417,38 @@ class Handler(BaseHTTPRequestHandler):
         if result["result"] != "ok":
             self.app.rate.failed(username)
         self.app.log(result["result"], username)
-        self._json(200, result)
+        if result["result"] != "ok" or path == "/v1/cuenta":
+            result.pop("identity", None)
+            self._json(200, result); return
+        hours=result["hours"]; staff=username.casefold() in {x.casefold() for x in self.app.config.staff}
+        can=staff or hours >= self.app.config.min_hours; identity=result["identity"]
+        try:
+            if path == "/v1/mods/lista":
+                self._json(200,{"yo":{"horas":hours,"min_horas":self.app.config.min_hours,"puede":can,"staff":staff},"mods":self.app.mods.list(identity)}); return
+            if not can and path in {"/v1/mods/proponer","/v1/mods/votar","/v1/mods/comentar"}:
+                self._json(403,{"error":"insufficient_hours"}); return
+            if path in {"/v1/mods/estado","/v1/mods/borrar"} and not staff:
+                self._json(403,{"error":"staff_only"}); return
+            if path == "/v1/mods/proponer": mod_id=self.app.mods.propose(value.get("url"),identity,username)
+            elif path == "/v1/mods/votar":
+                if value.get("voto") not in (-1,0,1): raise ValueError("invalid_vote")
+                self.app.mods.vote(int(value.get("id",0)),identity,value["voto"]); mod_id=value["id"]
+            elif path == "/v1/mods/comentar":
+                text=CONTROL_RE.sub("",value.get("texto","")).strip()
+                if not 1 <= len(text) <= 300: raise ValueError("invalid_comment")
+                self.app.mods.comment(int(value.get("id",0)),identity,username,text); mod_id=value["id"]
+            elif path == "/v1/mods/estado":
+                if value.get("estado") not in {"pendiente","estudio","aceptado","rechazado"}: raise ValueError("invalid_state")
+                reason=CONTROL_RE.sub("",str(value.get("motivo","")))[:300]; self.app.mods.state(int(value.get("id",0)),value["estado"],reason); mod_id=value["id"]
+            else:
+                has_id="id" in value; has_comment="comentario_id" in value
+                if has_id == has_comment: raise ValueError("invalid_delete")
+                self.app.mods.delete(value.get("id"),value.get("comentario_id")); mod_id=value.get("id")
+            self._json(200,{"ok":True,"id":mod_id}); return
+        except (ValueError, KeyError, TypeError) as error:
+            self._json(400,{"error":str(error)}); return
+        except (sqlite3.Error, OSError, urllib.error.URLError, json.JSONDecodeError):
+            self._json(503,{"error":"unavailable"}); return
 
 
 def make_server(config: Config, app: App | None = None) -> Server:
