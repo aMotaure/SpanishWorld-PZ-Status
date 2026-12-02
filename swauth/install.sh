@@ -5,16 +5,20 @@ src_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 install_dir="$HOME/swauth"
 mkdir -p "$install_dir"
 cp "$src_dir/swauth.py" "$install_dir/swauth.py"
+cp "$src_dir/run_tunnel.sh" "$install_dir/run_tunnel.sh"
 if [ ! -f "$install_dir/swauth.conf" ]; then
     cp "$src_dir/swauth.conf.example" "$install_dir/swauth.conf"
 fi
-chmod 700 "$install_dir" "$install_dir/swauth.py"
+chmod 700 "$install_dir" "$install_dir/swauth.py" "$install_dir/run_tunnel.sh"
 
 marker="# swauth-managed"
 command="flock -n $install_dir/swauth.lock python3 $install_dir/swauth.py --config $install_dir/swauth.conf >>$install_dir/swauth.log 2>&1"
 job="* * * * * $command $marker"
 boot="@reboot $command $marker"
+tunnel_command="flock -n $install_dir/swauth-tunnel.lock $install_dir/run_tunnel.sh"
+tunnel_boot="@reboot $tunnel_command $marker"
+tunnel_job="* * * * * test ! -f $install_dir/tunnel.log || test \$(wc -c <$install_dir/tunnel.log) -le 1048576 || : >$install_dir/tunnel.log; $tunnel_command $marker"
 current=$(crontab -l 2>/dev/null || true)
 clean=$(printf '%s\n' "$current" | grep -v "$marker" || true)
-printf '%s\n%s\n%s\n' "$clean" "$boot" "$job" | crontab -
+printf '%s\n%s\n%s\n%s\n%s\n' "$clean" "$boot" "$job" "$tunnel_boot" "$tunnel_job" | crontab -
 echo "Instalado en $install_dir. Revisa swauth.conf antes de iniciarlo."

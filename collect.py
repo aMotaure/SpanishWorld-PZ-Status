@@ -4,7 +4,9 @@ import argparse
 import copy
 import datetime as dt
 import json
+import re
 import time
+import urllib.request
 from pathlib import Path
 
 import a2s
@@ -15,6 +17,7 @@ import sources
 
 
 UTC = dt.timezone.utc
+ACCOUNT_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 
 def iso(value: dt.datetime) -> str:
@@ -63,6 +66,38 @@ def _sequence(path: Path, now: int) -> int:
     value = max(now, previous + 1)
     common.atomic_write(path, f"{value}\n".encode("ascii"))
     return value
+
+
+def account_url(cfg: dict, state: Path, now: dt.datetime) -> str | None:
+    try:
+        text = Path(cfg.get("tunnel_log", "~/swauth/tunnel.log")).expanduser().read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    matches = ACCOUNT_URL_RE.findall(text)
+    if not matches:
+        return None
+    url = matches[-1]
+    cache_path = state / "account_url.json"
+    cache = _read_json(cache_path, {})
+    stamp = int(now.timestamp())
+    try:
+        verified_at = int(cache.get("verified_at", 0)) if isinstance(cache, dict) else 0
+    except (TypeError, ValueError):
+        verified_at = 0
+    if (isinstance(cache, dict) and cache.get("url") == url and
+            stamp - verified_at < 600):
+        return url
+    try:
+        request = urllib.request.Request(url + "/v1/salud", headers={"User-Agent": "SWAPI"})
+        with urllib.request.urlopen(request, timeout=4) as response:
+            value = json.loads(response.read(2049).decode("utf-8"))
+        if not isinstance(value, dict) or value.get("ok") is not True:
+            return None
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError):
+        return None
+    common.atomic_json(cache_path, {"url": url, "verified_at": stamp})
+    return url
 
 
 def _load_control(state: Path, now: dt.datetime) -> tuple[dict, list[dict], dict | None]:
@@ -135,11 +170,15 @@ def gather(cfg: dict, now: dt.datetime | None = None) -> dict:
               "last_wipe": _wipe(rules.get("lastWipe")) or cfg.get("last_wipe")}
     checked = dt.datetime.fromtimestamp(int(workshop_cache.get("checked", now.timestamp())), UTC) if isinstance(
         workshop_cache, dict) else now
-    return make_payload(seq=0, issued_at=now, server=server, restart=restart,
-                        maintenance={"active": bool(maintenance.get("active")), "until": maintenance.get("until"),
-                                     "message": maintenance.get("message")},
-                        mods={"checked_at": iso(checked), "loaded_at": loaded["loaded_at"],
-                              "pending": pending, "items": items}, notices=notices)
+    payload = make_payload(seq=0, issued_at=now, server=server, restart=restart,
+                           maintenance={"active": bool(maintenance.get("active")), "until": maintenance.get("until"),
+                                        "message": maintenance.get("message")},
+                           mods={"checked_at": iso(checked), "loaded_at": loaded["loaded_at"],
+                                 "pending": pending, "items": items}, notices=notices)
+    public_url = account_url(cfg, state, now)
+    if public_url:
+        payload["account_url"] = public_url
+    return payload
 
 
 def run(config_path: str, dry_run: bool = False, force: bool = False) -> Path:

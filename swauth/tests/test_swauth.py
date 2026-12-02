@@ -117,6 +117,20 @@ class SWAuthTests(unittest.TestCase):
         self.assertIn("bad_password", output)
         self.assertIn("Motta", output)
 
+    def test_instalador_gestiona_tunel_y_limita_su_log(self):
+        install = (ROOT / "install.sh").read_text(encoding="utf-8")
+        uninstall = (ROOT / "uninstall.sh").read_text(encoding="utf-8")
+        runner = (ROOT / "run_tunnel.sh").read_text(encoding="utf-8")
+        self.assertIn('cp "$src_dir/run_tunnel.sh" "$install_dir/run_tunnel.sh"', install)
+        self.assertIn("swauth-tunnel.lock", install)
+        self.assertIn("run_tunnel.sh", install)
+        self.assertIn("tunnel.log", install)
+        self.assertIn("1048576", install)
+        self.assertIn("# swauth-managed", install)
+        self.assertIn('pkill -f "$install_dir/cloudflared tunnel --no-autoupdate', uninstall)
+        self.assertIn(': > "$log"', runner)
+        self.assertIn("exec \"$install_dir/cloudflared\" tunnel --no-autoupdate --url http://127.0.0.1:8765", runner)
+
 
 if __name__ == "__main__":
     unittest.main()

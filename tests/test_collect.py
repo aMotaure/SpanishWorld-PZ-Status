@@ -72,6 +72,54 @@ class CollectTests(unittest.TestCase):
         new["server"]["state"] = "down"
         self.assertTrue(collect.materially_changed(old, new))
 
+    def test_account_url_es_cambio_material(self) -> None:
+        old = self.payload()
+        new = json.loads(json.dumps(old))
+        new["account_url"] = "https://uno.trycloudflare.com"
+        self.assertTrue(collect.materially_changed(old, new))
+
+    def test_ultima_url_sana_se_cachea_diez_minutos(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            log = root / "tunnel.log"
+            log.write_text("https://vieja.trycloudflare.com\nhttps://nueva-2.trycloudflare.com\n", encoding="utf-8")
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = b'{"ok":true}'
+            now = dt.datetime(2026, 12, 2, 10, tzinfo=dt.timezone.utc)
+            cfg = {"tunnel_log": str(log)}
+            with mock.patch.object(collect.urllib.request, "urlopen", return_value=response) as opening:
+                self.assertEqual(collect.account_url(cfg, root, now), "https://nueva-2.trycloudflare.com")
+            self.assertEqual(opening.call_args.kwargs["timeout"], 4)
+            with mock.patch.object(collect.urllib.request, "urlopen", side_effect=OSError("sin red")) as opening:
+                self.assertEqual(collect.account_url(cfg, root, now + dt.timedelta(minutes=9)),
+                                 "https://nueva-2.trycloudflare.com")
+                opening.assert_not_called()
+
+    def test_url_no_sana_o_cache_caducada_se_omite(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            log = root / "tunnel.log"
+            log.write_text("https://fallo.trycloudflare.com\n", encoding="utf-8")
+            now = dt.datetime(2026, 12, 2, 10, tzinfo=dt.timezone.utc)
+            cfg = {"tunnel_log": str(log)}
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = b'{"ok":false}'
+            with mock.patch.object(collect.urllib.request, "urlopen", return_value=response):
+                self.assertIsNone(collect.account_url(cfg, root, now))
+
+    def test_cache_de_url_corrupta_no_rompe_la_recoleccion(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tunnel.log").write_text("https://sana.trycloudflare.com\n", encoding="utf-8")
+            (root / "account_url.json").write_text(
+                '{"url":"https://sana.trycloudflare.com","verified_at":"mal"}', encoding="utf-8")
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = b'{"ok":true}'
+            with mock.patch.object(collect.urllib.request, "urlopen", return_value=response):
+                self.assertEqual(collect.account_url({"tunnel_log": str(root / "tunnel.log")}, root,
+                                                     dt.datetime.now(dt.timezone.utc)),
+                                 "https://sana.trycloudflare.com")
+
     @mock.patch("collect.publish_git.publish")
     @mock.patch("collect.gather")
     def test_dry_run_does_not_mark_as_published(self, gather: mock.Mock, publish: mock.Mock) -> None:
