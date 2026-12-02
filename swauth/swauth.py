@@ -150,6 +150,19 @@ class CommunityStore:
             value = float(value) / 3600
         return float(value) if isinstance(value, (int, float)) else 0.0
 
+    @staticmethod
+    def _weapon(value):
+        if not isinstance(value, dict) or not value.get("n"):
+            return None
+        return {"nombre": str(value.get("n"))[:80], "bajas": int(value.get("bajas", 0))}
+
+    def _positions(self, name):
+        positions = {}
+        for key, board in self.ranking(name)["categorias"].items():
+            if board["yo"]:
+                positions[key] = {"posicion": board["yo"]["posicion"], "total": board["total"]}
+        return positions
+
     def profile(self, name):
         player = next((p for p in self.players() if self._name(p).casefold() == name.casefold()), None)
         if not player:
@@ -167,6 +180,11 @@ class CommunityStore:
                 "tiempo_jugado_horas": round(float(player.get("tiempo", 0)) / 3600, 2),
                 "perks": player.get("perks", {}), "mayor_pez": {"cm": int(fish.get("cm", 0)), "nombre": str(fish.get("nombre", ""))[:80]},
                 "ultima_conexion": int(player.get("ultimaConexion", 0)),
+                "profesion": str(player.get("profesion", ""))[:60],
+                "rasgos": [str(x)[:60] for x in player.get("rasgos") or [] if isinstance(x, str)][:40],
+                "ropa": [str(x.get("n", ""))[:80] for x in player.get("ropa") or [] if isinstance(x, dict)][:30],
+                "arma_favorita": self._weapon(player.get("armaFav")),
+                "puestos": self._positions(self._name(player)),
             })
             return result
         for key, path, factor in self.METRICS:
