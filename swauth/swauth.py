@@ -310,8 +310,10 @@ class ModsStore:
 
 
 class RateLimiter:
-    def __init__(self, ip_limit=20, user_fail_limit=5, global_limit=300, now=time.monotonic):
+    def __init__(self, ip_limit=300, user_fail_limit=5, global_limit=1200, now=time.monotonic, ip_fail_limit=20):
         self.ip_limit = ip_limit
+        self.ip_fail_limit = ip_fail_limit
+        self.ip_fail: dict[str, collections.deque[float]] = {}
         self.user_fail_limit = user_fail_limit
         self.global_limit = global_limit
         self.now = now
@@ -332,6 +334,10 @@ class RateLimiter:
             self._trim(ip_queue, current - 900)
             self._trim(self.global_requests, current - 60)
             waits = []
+            fails = self.ip_fail.setdefault(ip, collections.deque())
+            self._trim(fails, current - 900)
+            if len(fails) >= self.ip_fail_limit:
+                waits.append(fails[0] + 900 - current)
             if len(ip_queue) >= self.ip_limit:
                 waits.append(ip_queue[0] + 900 - current)
             if len(self.global_requests) >= self.global_limit:
@@ -352,13 +358,15 @@ class RateLimiter:
                 return max(1, int(queue[0] + 900 - current + 0.999))
         return None
 
-    def failed(self, username: str) -> None:
+    def failed(self, username: str, ip: str | None = None) -> None:
         current = self.now()
         key = username.casefold()
         with self.lock:
             queue = self.user.setdefault(key, collections.deque())
             self._trim(queue, current - 900)
             queue.append(current)
+            if ip:
+                self.ip_fail.setdefault(ip, collections.deque()).append(current)
 
 
 LINE_RE = re.compile(
@@ -711,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(503, {"error": "unavailable"})
             return
         if result["result"] != "ok":
-            self.app.rate.failed(username)
+            self.app.rate.failed(username, client_ip(self.client_address[0], self.headers.get("CF-Connecting-IP")))
         self.app.log(result["result"], username)
         if result["result"] != "ok" or path == "/v1/cuenta":
             result.pop("identity", None)

@@ -134,6 +134,15 @@ class SWAuthTests(unittest.TestCase):
         self.assertIsNone(limiter.allow("b"))
         self.assertGreater(limiter.allow("c"), 0)
 
+    def test_uso_normal_no_se_bloquea_pero_los_fallos_por_ip_si(self):
+        limiter = swauth.RateLimiter(now=lambda: 1000.0)
+        for _ in range(200):
+            self.assertIsNone(limiter.allow("1.2.3.4"))
+        for i in range(20):
+            limiter.failed(f"u{i}", "5.6.7.8")
+        self.assertGreater(limiter.allow("5.6.7.8"), 0)
+        self.assertIsNone(limiter.allow("1.2.3.4"))
+
     def test_cf_ip_solo_se_acepta_desde_loopback(self):
         self.assertEqual(swauth.client_ip("127.0.0.1", "203.0.113.8"), "203.0.113.8")
         self.assertEqual(swauth.client_ip("10.0.0.2", "203.0.113.8"), "10.0.0.2")
