@@ -12,6 +12,7 @@ import os
 import re
 import socket
 import sqlite3
+from xml.etree import ElementTree
 import sys
 import threading
 import time
@@ -44,6 +45,8 @@ class Config:
     ranking_excluded: tuple[str, ...] = ()
     swp_export: str = ""
     season_start: str = ""
+    youtube_channel: str = ""
+    news_file: str = os.path.expanduser("~/swauth/novedades.json")
 
 
 def load_config(path: str) -> Config:
@@ -68,6 +71,8 @@ def load_config(path: str) -> Config:
         staff=tuple(x.strip() for x in values.get("staff", "Motta").split(",") if x.strip()),
         pzrank=os.path.expanduser(values.get("pzrank", "")),
         season_start=values.get("season_start", ""),
+        youtube_channel=values.get("youtube_channel", ""),
+        news_file=os.path.expanduser(values.get("news_file", "~/swauth/novedades.json")),
         community_database=os.path.expanduser(values.get("community_database", "~/swauth/community.db")),
         norms=os.path.expanduser(values.get("norms", "~/swauth/normas.md")),
         gallery=values.get("gallery", "false").casefold() == "true",
@@ -459,6 +464,49 @@ def online_now(log_root):
     return sorted(opened.values(), key=str.casefold)
 
 
+NEWS_URL_RE = re.compile(r"^https://(www\.)?(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|discord\.gg)/[A-Za-z0-9_./?=&%@-]{1,200}$")
+_news_cache = {"at": 0.0, "items": []}
+
+
+def parse_youtube(xml_bytes):
+    ns = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
+    items = []
+    for entry in ElementTree.fromstring(xml_bytes).findall("a:entry", ns)[:6]:
+        video = entry.findtext("yt:videoId", "", ns)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video):
+            continue
+        items.append({"red": "youtube", "titulo": CONTROL_RE.sub("", entry.findtext("a:title", "", ns))[:120],
+                      "url": "https://www.youtube.com/watch?v=" + video, "fecha": entry.findtext("a:published", "", ns)[:10],
+                      "imagen": f"https://i.ytimg.com/vi/{video}/mqdefault.jpg"})
+    return items
+
+
+def manual_news(path):
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict) and NEWS_URL_RE.match(str(item.get("url", ""))):
+            items.append({"red": "aviso", "titulo": CONTROL_RE.sub("", str(item.get("titulo", "")))[:120], "url": item["url"],
+                          "fecha": str(item.get("fecha", ""))[:10], "imagen": ""})
+    return items[:4]
+
+
+def news(config):
+    if time.monotonic() - _news_cache["at"] >= 1800 or not _news_cache["at"]:
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", config.youtube_channel):
+            try:
+                url = "https://www.youtube.com/feeds/videos.xml?channel_id=" + config.youtube_channel
+                with urllib.request.urlopen(url, timeout=6) as response:
+                    _news_cache["items"] = parse_youtube(response.read(500000))
+            except (OSError, ValueError, ElementTree.ParseError):
+                pass
+        _news_cache["at"] = time.monotonic()
+    return (manual_news(config.news_file) + _news_cache["items"])[:8]
+
+
 def calculate_hours(log_root: str | os.PathLike[str]) -> dict[str, float]:
     events: list[tuple[datetime.datetime, str, str]] = []
     root = Path(log_root)
@@ -608,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar",
-                   "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas", "/v1/conectados"}
+                   "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas", "/v1/conectados", "/v1/novedades"}
         if self.app.config.gallery:
             allowed.update({"/v1/galeria/lista", "/v1/galeria/anadir", "/v1/galeria/borrar"})
         if path not in allowed:
@@ -688,6 +736,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "mostrar": value["mostrar"]}); return
             if path == "/v1/conectados":
                 self._json(200, {"jugadores": online_now(self.app.config.logs)[:128]}); return
+            if path == "/v1/novedades":
+                self._json(200, {"items": news(self.app.config)}); return
             if path == "/v1/normas":
                 try: text = Path(self.app.config.norms).read_text(encoding="utf-8")[:100000]
                 except OSError: text = "Aun no publicadas"

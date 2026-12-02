@@ -47,6 +47,15 @@ class TemporadaTest(unittest.TestCase):
                 + con("07-11-26 10:02:00.000", "connection-lost", "Bob"), encoding="utf-8")
             self.assertEqual(swauth.online_now(logs), ["Ana"])
 
+    def test_novedades_solo_enlaces_de_redes_propias(self):
+        xml = (b'<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">'
+               b'<entry><yt:videoId>abc123XYZ_-</yt:videoId><title>Video</title><published>2026-10-18T01:00:00+00:00</published></entry></feed>')
+        self.assertEqual(swauth.parse_youtube(xml)[0]["url"], "https://www.youtube.com/watch?v=abc123XYZ_-")
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "n.json"
+            f.write_text('[{"titulo":"Evento","url":"https://discord.gg/XVmdp2uetP"},{"titulo":"Malo","url":"https://ejemplo.com/x"}]', encoding="utf-8")
+            self.assertEqual([i["titulo"] for i in swauth.manual_news(f)], ["Evento"])
+
 
 if __name__ == "__main__":
     unittest.main()
