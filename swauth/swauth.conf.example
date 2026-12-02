@@ -10,3 +10,11 @@ mods_database=~/swauth/mods.db
 ini=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Server/SpanishWorld.ini
 min_hours=50
 staff=Motta
+pzrank=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Lua/PzRank_export.json
+community_database=~/swauth/community.db
+norms=~/swauth/normas.md
+ranking_excluded=Motta
+gallery=false
+death_state=~/swauth/deaths-state.json
+# Debe verificarse contra el log real antes de activar publicaciones.
+death_regex=\]\s+user\s+(?P<player>.{1,48}?)\s+died at\s+\(

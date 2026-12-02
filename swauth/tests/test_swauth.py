@@ -34,8 +34,18 @@ class SWAuthTests(unittest.TestCase):
         self.mods_db = root / "mods.db"
         self.ini = root / "SpanishWorld.ini"
         self.ini.write_text("WorkshopItems=123;999\n", encoding="utf-8")
+        self.pzrank = root / "PzRank_export.json"
+        self.pzrank.write_text(json.dumps({"players": [
+            {"name": "Motta", "global": {"zombies": 20, "survivalHours": 4, "deaths": 1,
+              "distance": {"totalKm": 8.5}, "playMinutes": 180}, "x": 100, "y": 200},
+            {"name": "Ana", "global": {"zombies": 40, "survivalHours": 2, "deaths": 3,
+              "distance": {"totalKm": 3}, "playMinutes": 60}}
+        ]}), encoding="utf-8")
+        self.norms = root / "normas.md"
+        self.community_db = root / "community.db"
         cfg = swauth.Config(str(self.db), str(self.logs), "SpanishWorld", "127.0.0.1", 0, 2048, 2.0, 600,
-                            str(self.mods_db), str(self.ini), 50.0, ("Motta",))
+                            str(self.mods_db), str(self.ini), 50.0, ("Motta",), str(self.pzrank),
+                            str(self.community_db), str(self.norms), False, ("Motta",))
         self.app = swauth.App(cfg, log_stream=self.log_output, start_cache=False)
         self.server = swauth.make_server(cfg, self.app)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -139,6 +149,8 @@ class SWAuthTests(unittest.TestCase):
         self.assertIn("tunnel.log", install)
         self.assertIn("1048576", install)
         self.assertIn("# swauth-managed", install)
+        self.assertIn("death_wall.py", install)
+        self.assertIn("death-wall.lock", install)
         self.assertIn('pkill -f "$install_dir/cloudflared tunnel --no-autoupdate', uninstall)
         self.assertIn(': > "$log"', runner)
         self.assertIn("exec \"$install_dir/cloudflared\" tunnel --no-autoupdate --url http://127.0.0.1:8765", runner)
@@ -216,6 +228,32 @@ class SWAuthTests(unittest.TestCase):
         con.commit(); con.close()
         status, data = self.request("/v1/mods/proponer", {"username": "Motta", "hash": "hash-correcto", "url": "999999"})
         self.assertEqual((status, data["error"]), (400, "proposal_limit"))
+
+    def test_clasificacion_excluye_staff_y_da_posicion_propia(self):
+        status, data = self.request("/v1/clasificacion", {"username": "Motta", "hash": "hash-correcto"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["categorias"]["zombis"]["top"][0]["jugador"], "Ana")
+        self.assertIsNone(data["categorias"]["zombis"]["yo"])
+        self.assertNotIn("x", json.dumps(data))
+
+    def test_ficha_privada_propia_y_visibilidad(self):
+        con = sqlite3.connect(self.db)
+        con.execute("INSERT INTO whitelist VALUES(?, ?, ?, ?, ?)", ("Ana", "h", "SpanishWorld", "", "765"))
+        con.commit(); con.close()
+        own = self.request("/v1/ficha", {"username": "Ana", "hash": "h", "jugador": "Ana"})
+        self.assertEqual(own[1]["ficha"]["zombis"], 40)
+        hidden = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
+        self.assertEqual((hidden[0], hidden[1]["error"]), (403, "profile_hidden"))
+        self.assertEqual(self.request("/v1/ficha/visibilidad", {"username": "Ana", "hash": "h", "mostrar": True})[1], {"ok": True, "mostrar": True})
+        shown = self.request("/v1/ficha", {"username": "Motta", "hash": "hash-correcto", "jugador": "Ana"})
+        self.assertEqual(shown[1]["ficha"]["tiempo_jugado_horas"], 1.0)
+        self.assertNotIn("x", json.dumps(shown[1]))
+
+    def test_normas_y_galeria_apagada(self):
+        self.assertEqual(self.request("/v1/normas", {"username": "Motta", "hash": "hash-correcto"})[1]["texto"], "Aun no publicadas")
+        self.norms.write_text("# Normas\n- Respeta", encoding="utf-8")
+        self.assertIn("Respeta", self.request("/v1/normas", {"username": "Motta", "hash": "hash-correcto"})[1]["texto"])
+        self.assertEqual(self.request("/v1/galeria/lista", {"username": "Motta", "hash": "hash-correcto"})[0], 404)
 
 
 if __name__ == "__main__":

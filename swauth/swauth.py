@@ -37,6 +37,11 @@ class Config:
     ini: str = ""
     min_hours: float = 50.0
     staff: tuple[str, ...] = ("Motta",)
+    pzrank: str = ""
+    community_database: str = os.path.expanduser("~/swauth/community.db")
+    norms: str = os.path.expanduser("~/swauth/normas.md")
+    gallery: bool = False
+    ranking_excluded: tuple[str, ...] = ()
 
 
 def load_config(path: str) -> Config:
@@ -59,11 +64,91 @@ def load_config(path: str) -> Config:
         mods_database=os.path.expanduser(values.get("mods_database", "~/swauth/mods.db")),
         ini=values.get("ini", ""), min_hours=float(values.get("min_hours", "50")),
         staff=tuple(x.strip() for x in values.get("staff", "Motta").split(",") if x.strip()),
+        pzrank=os.path.expanduser(values.get("pzrank", "")),
+        community_database=os.path.expanduser(values.get("community_database", "~/swauth/community.db")),
+        norms=os.path.expanduser(values.get("norms", "~/swauth/normas.md")),
+        gallery=values.get("gallery", "false").casefold() == "true",
+        ranking_excluded=tuple(x.strip() for x in values.get("ranking_excluded", values.get("staff", "Motta")).split(",") if x.strip()),
     )
 
 
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 WORKSHOP_RE = re.compile(r"^(?:\d+|https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?id=\d+(?:&[^\s]*)?)$")
+
+
+def _metric(player, *path):
+    value = player.get("global", {})
+    for key in path:
+        value = value.get(key, {}) if isinstance(value, dict) else 0
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+class CommunityStore:
+    METRICS = (("zombis", ("zombies",), 1.0), ("horas_sobrevividas", ("survivalHours",), 1.0),
+               ("muertes", ("deaths",), 1.0), ("distancia_km", ("distance", "totalKm"), 1.0),
+               ("tiempo_jugado_horas", ("playMinutes",), 1 / 60))
+
+    def __init__(self, database, pzrank, excluded, cache_seconds=300):
+        self.database, self.pzrank = database, pzrank
+        self.excluded = {x.casefold() for x in excluded}
+        self.cache_seconds, self.cached_at, self.cached_players = cache_seconds, 0.0, []
+        Path(database).parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(database)) as con, con:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS profile_visibility(identity TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS gallery(id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL);
+            """)
+
+    def players(self):
+        if time.monotonic() - self.cached_at < self.cache_seconds:
+            return self.cached_players
+        try:
+            raw = json.loads(Path(self.pzrank).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        self.cached_players = [p for p in raw.get("players", []) if isinstance(p, dict) and isinstance(p.get("name"), str)]
+        self.cached_at = time.monotonic()
+        return self.cached_players
+
+    def profile(self, name):
+        player = next((p for p in self.players() if p["name"].casefold() == name.casefold()), None)
+        if not player:
+            return None
+        result = {"jugador": re.sub(r"[\x00-\x1f<>]", "", player["name"])[:48]}
+        for key, path, factor in self.METRICS:
+            result[key] = round(_metric(player, *path) * factor, 2)
+        return result
+
+    def ranking(self, own_name):
+        categories = {}
+        players = [p for p in self.players() if p["name"].casefold() not in self.excluded]
+        for key, path, factor in self.METRICS:
+            rows = sorted(((p["name"], round(_metric(p, *path) * factor, 2)) for p in players), key=lambda x: (-x[1], x[0].casefold()))
+            ranked = [{"posicion": i + 1, "jugador": n, "valor": v} for i, (n, v) in enumerate(rows)]
+            own = next((row for row in ranked if row["jugador"].casefold() == own_name.casefold()), None)
+            categories[key] = {"top": ranked[:25], "yo": own, "total": len(ranked)}
+        return {"categorias": categories}
+
+    def visible(self, identity):
+        with contextlib.closing(sqlite3.connect(self.database)) as con:
+            row = con.execute("SELECT visible FROM profile_visibility WHERE identity=?", (identity,)).fetchone()
+        return bool(row and row[0])
+
+    def set_visible(self, identity, visible):
+        with contextlib.closing(sqlite3.connect(self.database)) as con, con:
+            con.execute("INSERT INTO profile_visibility VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET visible=excluded.visible", (identity, int(visible)))
+
+    def gallery_list(self):
+        with contextlib.closing(sqlite3.connect(self.database)) as con:
+            return [{"id": r[0], "titulo": r[1], "url": r[2], "fecha": r[3]} for r in con.execute("SELECT id,title,url,created_at FROM gallery ORDER BY id DESC")]
+
+    def gallery_add(self, title, url):
+        with contextlib.closing(sqlite3.connect(self.database)) as con, con:
+            return con.execute("INSERT INTO gallery(title,url,created_at) VALUES(?,?,?)", (title, url, datetime.datetime.now().isoformat())).lastrowid
+
+    def gallery_delete(self, item_id):
+        with contextlib.closing(sqlite3.connect(self.database)) as con, con:
+            con.execute("DELETE FROM gallery WHERE id=?", (item_id,))
 
 
 class ModsStore:
@@ -281,6 +366,7 @@ class App:
         self.rate = RateLimiter()
         self.hours = HoursCache(config.logs, config.cache_seconds)
         self.mods = ModsStore(config.mods_database, config.ini)
+        self.community = CommunityStore(config.community_database, config.pzrank, config.ranking_excluded, min(config.cache_seconds, 300))
         self.cache_thread = None
         if start_cache:
             self.cache_thread = threading.Thread(target=self.hours.run, daemon=True)
@@ -362,7 +448,10 @@ class Handler(BaseHTTPRequestHandler):
         if self._limited():
             return
         path = urlsplit(self.path).path
-        allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar"}
+        allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar",
+                   "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas"}
+        if self.app.config.gallery:
+            allowed.update({"/v1/galeria/lista", "/v1/galeria/anadir", "/v1/galeria/borrar"})
         if path not in allowed:
             self._json(404, {"error": "not_found"})
             return
@@ -423,6 +512,35 @@ class Handler(BaseHTTPRequestHandler):
         hours=result["hours"]; staff=username.casefold() in {x.casefold() for x in self.app.config.staff}
         can=staff or hours >= self.app.config.min_hours; identity=result["identity"]
         try:
+            if path == "/v1/clasificacion":
+                self._json(200, self.app.community.ranking(username)); return
+            if path == "/v1/ficha":
+                target = value.get("jugador")
+                if not isinstance(target, str) or not 1 <= len(target) <= 48: raise ValueError("invalid_player")
+                own = target.casefold() == username.casefold()
+                if not own and not self.app.community.visible(target.casefold()):
+                    self._json(403, {"error": "profile_hidden"}); return
+                profile = self.app.community.profile(target)
+                if profile is None: self._json(404, {"error": "player_not_found"}); return
+                self._json(200, {"ficha": profile, "propia": own, "visible": self.app.community.visible(username.casefold())}); return
+            if path == "/v1/ficha/visibilidad":
+                if not isinstance(value.get("mostrar"), bool): raise ValueError("invalid_visibility")
+                self.app.community.set_visible(username.casefold(), value["mostrar"])
+                self._json(200, {"ok": True, "mostrar": value["mostrar"]}); return
+            if path == "/v1/normas":
+                try: text = Path(self.app.config.norms).read_text(encoding="utf-8")[:100000]
+                except OSError: text = "Aun no publicadas"
+                self._json(200, {"texto": text}); return
+            if path.startswith("/v1/galeria/"):
+                if not staff: self._json(403, {"error": "staff_only"}); return
+                if path == "/v1/galeria/lista": self._json(200, {"items": self.app.community.gallery_list()}); return
+                if path == "/v1/galeria/anadir":
+                    title, url = str(value.get("titulo", ""))[:100], str(value.get("url", ""))[:500]
+                    if not title or not re.fullmatch(r"https://[^\s]+", url): raise ValueError("invalid_gallery_item")
+                    item_id = self.app.community.gallery_add(title, url)
+                else:
+                    item_id = int(value.get("id", 0)); self.app.community.gallery_delete(item_id)
+                self._json(200, {"ok": True, "id": item_id}); return
             if path == "/v1/mods/lista":
                 self._json(200,{"yo":{"horas":hours,"min_horas":self.app.config.min_hours,"puede":can,"staff":staff},"mods":self.app.mods.list(identity)}); return
             if not can and path in {"/v1/mods/proponer","/v1/mods/votar","/v1/mods/comentar"}:
@@ -449,6 +567,32 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400,{"error":str(error)}); return
         except (sqlite3.Error, OSError, urllib.error.URLError, json.JSONDecodeError):
             self._json(503,{"error":"unavailable"}); return
+
+
+def run_death_wall(log_root, state_path, pattern, send):
+    regex = re.compile(pattern, re.IGNORECASE)
+    files = sorted(Path(log_root).glob("**/*_user.txt"), key=lambda item: item.name)
+    state_file = Path(state_path)
+    if not state_file.exists():
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps({p.name: p.stat().st_size for p in files}), encoding="utf-8")
+        return 0
+    try: offsets = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError): offsets = {}
+    deaths = []
+    for path in files:
+        start = min(int(offsets.get(path.name, 0)), path.stat().st_size)
+        with path.open(encoding="utf-8", errors="replace") as source:
+            source.seek(start)
+            for line in source:
+                match = regex.search(line)
+                if match:
+                    player = CONTROL_RE.sub("", match.group("player")).strip()[:48]
+                    if player: deaths.append(player)
+            offsets[path.name] = source.tell()
+    for player in deaths[:10]: send({"content": f"💀 {player} ha muerto.", "allowed_mentions": {"parse": []}})
+    state_file.write_text(json.dumps(offsets, ensure_ascii=False), encoding="utf-8")
+    return min(len(deaths), 10)
 
 
 def make_server(config: Config, app: App | None = None) -> Server:
