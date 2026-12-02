@@ -1,0 +1,8 @@
+# Copiar a ~/swauth/swauth.conf y ajustar las rutas.
+database=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/db/SpanishWorld.db
+logs=/home/amp/.ampdata/instances/ProjectZomboid01/project-zomboid/380870/Zomboid/Logs
+world=SpanishWorld
+port=8765
+max_body=2048
+socket_timeout=5
+cache_seconds=600
