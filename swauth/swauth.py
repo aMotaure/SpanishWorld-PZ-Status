@@ -110,6 +110,11 @@ class CommunityStore:
             for name, stats in season_stats(self.logs, self.season_start).items():
                 players[name.casefold()] = {"jugador": name, "tiempo_jugado_horas": round(stats["seconds"] / 3600, 2),
                                             "muertes": stats["deaths"]}
+        if self.logs and self.season_start:
+            for key, data in perk_stats(self.logs, self.season_start).items():
+                player = players.setdefault(key, {"jugador": data["name"]})
+                player["perks"] = data["perks"]
+                player["horas_sobrevividas"] = float(data["hours"])
         for row in self._export_rows():
             key = row["usuario"].casefold()
             player = players.setdefault(key, {"jugador": row["usuario"]})
@@ -117,7 +122,7 @@ class CommunityStore:
             if isinstance(season, dict):
                 for field, source in (("zombis", "zombis"), ("distancia_km", "km"), ("horas_sobrevividas", "vivo")):
                     value = season.get(source)
-                    if isinstance(value, (int, float)):
+                    if isinstance(value, (int, float)) and (value or field != "horas_sobrevividas"):
                         player[field] = round(float(value), 2)
             player["extra"] = row
         self.cached_players = list(players.values())
@@ -156,16 +161,20 @@ class CommunityStore:
         for key in self.METRIC_KEYS:
             if key in player:
                 result[key] = player[key]
+        if "perks" in player:
+            result["perks"] = player["perks"]
         extra = player.get("extra")
         if extra:
             result.update({
                 "titulo": str(extra.get("titulo", ""))[:80], "descripcion": str(extra.get("descripcion", ""))[:300],
-                "faccion": str(extra.get("faccion", ""))[:80], "perks": extra.get("perks", {}),
+                "faccion": str(extra.get("faccion", ""))[:80],
                 "profesion": str(extra.get("profesion", ""))[:60],
                 "rasgos": [str(x)[:60] for x in extra.get("rasgos") or [] if isinstance(x, str)][:40],
                 "ropa": [str(x.get("n", ""))[:80] for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
                 "arma_favorita": self._weapon(extra.get("armaFav")),
             })
+        if extra and "perks" not in result:
+            result["perks"] = extra.get("perks", {})
         result["puestos"] = self._positions(player["jugador"])
         return result
 
@@ -389,6 +398,44 @@ def season_stats(log_root, season_start):
     for _, name in deaths:
         result[name]["deaths"] += 1
     return {names[key]: value for key, value in result.items()}
+
+
+PERK_RE = re.compile(r'^\[(?P<stamp>\d{2}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\] \[\d+\]\[(?P<username>[^\]]{1,48})\]\[[^\]]*\]\[(?P<rest>.*)\]\[Hours Survived: (?P<hours>\d+)\]')
+
+
+def perk_stats(log_root, season_start):
+    since = datetime.datetime.strptime(season_start, "%Y-%m-%d %H:%M")
+    root = Path(log_root)
+    found = []
+    for path in list(root.glob("*PerkLog.txt")) + list(root.glob("logs_*/*PerkLog.txt")):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as source:
+                for line in source:
+                    match = PERK_RE.match(line.rstrip())
+                    if not match:
+                        continue
+                    stamp = datetime.datetime.strptime(match.group("stamp"), "%d-%m-%y %H:%M:%S.%f")
+                    if stamp >= since:
+                        found.append((stamp, match.group("username"), match.group("rest"), int(match.group("hours"))))
+        except OSError:
+            continue
+    result = {}
+    for _, name, rest, hours in sorted(found, key=lambda item: item[0]):
+        entry = result.setdefault(name.casefold(), {"name": name, "perks": {}, "hours": 0})
+        entry["hours"] = hours
+        if rest.startswith("Level Changed]["):
+            parts = rest.split("][")
+            if len(parts) >= 3 and parts[2].isdigit():
+                entry["perks"][parts[1]] = int(parts[2])
+        elif "=" in rest:
+            levels = {}
+            for chunk in rest.split(","):
+                key, _, value = chunk.strip().partition("=")
+                if key and value.isdigit():
+                    levels[key] = int(value)
+            if levels:
+                entry["perks"] = levels
+    return result
 
 
 def calculate_hours(log_root: str | os.PathLike[str]) -> dict[str, float]:

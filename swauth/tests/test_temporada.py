@@ -29,6 +29,16 @@ class TemporadaTest(unittest.TestCase):
             self.assertNotIn("zombis", profile)
             self.assertEqual(sorted(store.ranking("Ana")["categorias"]), ["muertes", "tiempo_jugado_horas"])
 
+    def test_perklog_da_habilidades_y_horas_sin_posiciones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            (logs / "a_PerkLog.txt").write_text(
+                "[07-11-26 10:00:00.000] [76561198000000000][Ana][100,200,0][Cooking=2, Axe=0][Hours Survived: 40].\n"
+                "[07-11-26 11:00:00.000] [76561198000000000][Ana][101,201,0][Level Changed][Axe][3][Hours Survived: 44].\n", encoding="utf-8")
+            data = swauth.perk_stats(logs, "2026-11-06 17:57")["ana"]
+            self.assertEqual((data["perks"], data["hours"]), ({"Cooking": 2, "Axe": 3}, 44))
+            self.assertNotIn("100", str(data))
+
 
 if __name__ == "__main__":
     unittest.main()
