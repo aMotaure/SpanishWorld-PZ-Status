@@ -105,6 +105,7 @@ class CommunityStore:
         with contextlib.closing(sqlite3.connect(database)) as con, con:
             con.executescript("""
             CREATE TABLE IF NOT EXISTS profile_visibility(identity TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS clothes_visibility(identity TEXT PRIMARY KEY, visible INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS gallery(id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL);
             """)
 
@@ -229,6 +230,36 @@ class CommunityStore:
     def set_visible(self, identity, visible):
         with contextlib.closing(sqlite3.connect(self.database)) as con, con:
             con.execute("INSERT INTO profile_visibility VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET visible=excluded.visible", (identity, int(visible)))
+
+    CLOTHES_KEYS = ("ropa", "prendas", "aspecto", "equipo")
+
+    def clothes_visible(self, identity):
+        with contextlib.closing(sqlite3.connect(self.database)) as con:
+            row = con.execute("SELECT visible FROM clothes_visibility WHERE identity=?", (identity,)).fetchone()
+        return row is None or bool(row[0])
+
+    def set_clothes_visible(self, identity, visible):
+        with contextlib.closing(sqlite3.connect(self.database)) as con, con:
+            con.execute("INSERT INTO clothes_visibility VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET visible=excluded.visible", (identity, int(visible)))
+
+    def profile_for(self, target, own):
+        """Lo que puede ver quien pregunta. None: no existe. "oculta": no se ensena nada."""
+        full = own or self.visible(target.casefold())
+        clothes = own or self.clothes_visible(target.casefold())
+        if not full and not clothes:
+            return "oculta"
+        profile = self.profile(target)
+        if profile is None:
+            return None
+        if not clothes:
+            for key in self.CLOTHES_KEYS:
+                profile.pop(key, None)
+        if not full:
+            if not any(profile.get(key) for key in self.CLOTHES_KEYS):
+                return "oculta"
+            profile = {"jugador": profile["jugador"], "parcial": True,
+                       **{key: profile[key] for key in self.CLOTHES_KEYS if key in profile}}
+        return profile
 
     def gallery_list(self):
         with contextlib.closing(sqlite3.connect(self.database)) as con:
@@ -745,12 +776,16 @@ class Handler(BaseHTTPRequestHandler):
                 target = value.get("jugador") or username
                 if not isinstance(target, str) or not 1 <= len(target) <= 48: raise ValueError("invalid_player")
                 own = target.casefold() == username.casefold()
-                if not own and not self.app.community.visible(target.casefold()):
-                    self._json(403, {"error": "profile_hidden"}); return
-                profile = self.app.community.profile(target)
+                profile = self.app.community.profile_for(target, own)
+                if profile == "oculta": self._json(403, {"error": "profile_hidden"}); return
                 if profile is None: self._json(404, {"error": "player_not_found"}); return
-                self._json(200, {"ficha": profile, "propia": own, "visible": self.app.community.visible(username.casefold())}); return
+                self._json(200, {"ficha": profile, "propia": own, "visible": self.app.community.visible(username.casefold()),
+                                 "ropa_visible": self.app.community.clothes_visible(username.casefold())}); return
             if path == "/v1/ficha/visibilidad":
+                if "ropa" in value:
+                    if "mostrar" in value or not isinstance(value["ropa"], bool): raise ValueError("invalid_visibility")
+                    self.app.community.set_clothes_visible(username.casefold(), value["ropa"])
+                    self._json(200, {"ok": True, "ropa": value["ropa"]}); return
                 if not isinstance(value.get("mostrar"), bool): raise ValueError("invalid_visibility")
                 self.app.community.set_visible(username.casefold(), value["mostrar"])
                 self._json(200, {"ok": True, "mostrar": value["mostrar"]}); return

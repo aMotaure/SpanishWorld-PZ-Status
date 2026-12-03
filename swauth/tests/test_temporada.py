@@ -56,6 +56,24 @@ class TemporadaTest(unittest.TestCase):
             f.write_text('[{"titulo":"Evento","url":"https://discord.gg/XVmdp2uetP"},{"titulo":"Malo","url":"https://ejemplo.com/x"}]', encoding="utf-8")
             self.assertEqual([i["titulo"] for i in swauth.manual_news(f)], ["Evento"])
 
+    def test_que_ve_otro_segun_los_dos_ajustes(self):
+        ficha = {"jugador": "Ana", "ropa": ["Gorro"], "equipo": [], "aspecto": {"f": True}, "perks": {"Axe": 3}}
+        for completa, ropa in ((True, True), (True, False), (False, True), (False, False)):
+            community = swauth.CommunityStore.__new__(swauth.CommunityStore)
+            community.visible = lambda _i, v=completa: v
+            community.clothes_visible = lambda _i, v=ropa: v
+            community.profile = lambda _n: dict(ficha)
+            got = community.profile_for("Ana", False)
+            if completa and ropa:
+                self.assertEqual(got, ficha)
+            elif completa:
+                self.assertEqual(sorted(got), ["jugador", "perks"])
+            elif ropa:
+                self.assertEqual(sorted(got), ["aspecto", "equipo", "jugador", "parcial", "ropa"])
+            else:
+                self.assertEqual(got, "oculta")
+            self.assertEqual(community.profile_for("Ana", True), ficha)
+
 
 if __name__ == "__main__":
     unittest.main()
