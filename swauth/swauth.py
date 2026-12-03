@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import contextlib
 import dataclasses
 import datetime
@@ -310,15 +311,16 @@ class ModsStore:
 
 
 class RateLimiter:
-    def __init__(self, ip_limit=300, user_fail_limit=5, global_limit=1200, now=time.monotonic, ip_fail_limit=20):
-        self.ip_limit = ip_limit
-        self.ip_fail_limit = ip_fail_limit
-        self.ip_fail: dict[str, collections.deque[float]] = {}
+    """Solo limita a quien aun no ha demostrado su contrasena. Con la clave correcta no hay limite."""
+
+    def __init__(self, user_fail_limit=5, global_limit=1200, now=time.monotonic, ip_fail_limit=20):
         self.user_fail_limit = user_fail_limit
+        self.ip_fail_limit = ip_fail_limit
         self.global_limit = global_limit
         self.now = now
-        self.ip: dict[str, collections.deque[float]] = {}
+        self.ip_fail: dict[str, collections.deque[float]] = {}
         self.user: dict[str, collections.deque[float]] = {}
+        self.trusted: dict[bytes, float] = {}
         self.global_requests: collections.deque[float] = collections.deque()
         self.lock = threading.Lock()
 
@@ -327,46 +329,41 @@ class RateLimiter:
         while queue and queue[0] <= cutoff:
             queue.popleft()
 
-    def allow(self, ip: str) -> int | None:
+    @staticmethod
+    def _key(username: str, pwd_hash: str) -> bytes:
+        return hashlib.sha256(f"{username.casefold()}\0{pwd_hash}".encode("utf-8")).digest()
+
+    def retry(self, ip: str, username: str, pwd_hash: str) -> int | None:
         current = self.now()
         with self.lock:
-            ip_queue = self.ip.setdefault(ip, collections.deque())
-            self._trim(ip_queue, current - 900)
+            if self.trusted.get(self._key(username, pwd_hash), 0) > current:
+                return None
             self._trim(self.global_requests, current - 60)
             waits = []
-            fails = self.ip_fail.setdefault(ip, collections.deque())
-            self._trim(fails, current - 900)
-            if len(fails) >= self.ip_fail_limit:
-                waits.append(fails[0] + 900 - current)
-            if len(ip_queue) >= self.ip_limit:
-                waits.append(ip_queue[0] + 900 - current)
+            for queue, limit in ((self.ip_fail.get(ip), self.ip_fail_limit),
+                                 (self.user.get(username.casefold()), self.user_fail_limit)):
+                if queue is None:
+                    continue
+                self._trim(queue, current - 900)
+                if len(queue) >= limit:
+                    waits.append(queue[0] + 900 - current)
             if len(self.global_requests) >= self.global_limit:
                 waits.append(self.global_requests[0] + 60 - current)
             if waits:
                 return max(1, int(max(waits) + 0.999))
-            ip_queue.append(current)
             self.global_requests.append(current)
         return None
 
-    def user_retry(self, username: str) -> int | None:
-        current = self.now()
-        key = username.casefold()
+    def succeeded(self, username: str, pwd_hash: str) -> None:
         with self.lock:
-            queue = self.user.setdefault(key, collections.deque())
-            self._trim(queue, current - 900)
-            if len(queue) >= self.user_fail_limit:
-                return max(1, int(queue[0] + 900 - current + 0.999))
-        return None
+            self.trusted[self._key(username, pwd_hash)] = self.now() + 86400
 
-    def failed(self, username: str, ip: str | None = None) -> None:
+    def failed(self, username: str, pwd_hash: str, ip: str) -> None:
         current = self.now()
-        key = username.casefold()
         with self.lock:
-            queue = self.user.setdefault(key, collections.deque())
-            self._trim(queue, current - 900)
-            queue.append(current)
-            if ip:
-                self.ip_fail.setdefault(ip, collections.deque()).append(current)
+            self.trusted.pop(self._key(username, pwd_hash), None)
+            self.user.setdefault(username.casefold(), collections.deque()).append(current)
+            self.ip_fail.setdefault(ip, collections.deque()).append(current)
 
 
 LINE_RE = re.compile(
@@ -642,26 +639,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _limited(self) -> bool:
-        ip = client_ip(self.client_address[0], self.headers.get("CF-Connecting-IP"))
-        retry = self.app.rate.allow(ip)
-        if retry is not None:
-            self.app.log("rate_ip")
-            self._json(429, {"error": "rate_limited", "retry_after": retry})
-            return True
-        return False
-
     def do_GET(self):
-        if self._limited():
-            return
         if urlsplit(self.path).path == "/v1/salud":
             self._json(200, {"ok": True})
         else:
             self._json(404, {"error": "not_found"})
 
     def do_POST(self):
-        if self._limited():
-            return
         path = urlsplit(self.path).path
         allowed = {"/v1/cuenta", "/v1/mods/lista", "/v1/mods/proponer", "/v1/mods/votar", "/v1/mods/comentar", "/v1/mods/estado", "/v1/mods/borrar",
                    "/v1/clasificacion", "/v1/ficha", "/v1/ficha/visibilidad", "/v1/normas", "/v1/conectados", "/v1/novedades"}
@@ -707,7 +691,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/cuenta" and set(value) != {"username", "hash"}:
             self._json(400, {"error": "invalid_request"})
             return
-        retry = self.app.rate.user_retry(username)
+        ip = client_ip(self.client_address[0], self.headers.get("CF-Connecting-IP"))
+        retry = self.app.rate.retry(ip, username, value["hash"])
         if retry is not None:
             self.app.log("rate_user", username)
             self._json(429, {"error": "rate_limited", "retry_after": retry})
@@ -718,8 +703,10 @@ class Handler(BaseHTTPRequestHandler):
             self.app.log("server_error", username)
             self._json(503, {"error": "unavailable"})
             return
-        if result["result"] != "ok":
-            self.app.rate.failed(username, client_ip(self.client_address[0], self.headers.get("CF-Connecting-IP")))
+        if result["result"] == "ok":
+            self.app.rate.succeeded(username, value["hash"])
+        else:
+            self.app.rate.failed(username, value["hash"], ip)
         self.app.log(result["result"], username)
         if result["result"] != "ok" or path == "/v1/cuenta":
             result.pop("identity", None)

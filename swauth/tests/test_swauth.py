@@ -125,23 +125,20 @@ class SWAuthTests(unittest.TestCase):
         self.assertEqual(status, 429)
         self.assertGreater(data["retry_after"], 0)
 
-        limiter = swauth.RateLimiter(ip_limit=2, user_fail_limit=99, global_limit=99, now=lambda: 1000.0)
-        self.assertIsNone(limiter.allow("1.2.3.4"))
-        self.assertIsNone(limiter.allow("1.2.3.4"))
-        self.assertGreater(limiter.allow("1.2.3.4"), 0)
-        limiter = swauth.RateLimiter(ip_limit=99, user_fail_limit=99, global_limit=2, now=lambda: 1000.0)
-        self.assertIsNone(limiter.allow("a"))
-        self.assertIsNone(limiter.allow("b"))
-        self.assertGreater(limiter.allow("c"), 0)
+        limiter = swauth.RateLimiter(global_limit=2, now=lambda: 1000.0)
+        self.assertIsNone(limiter.retry("a", "u1", "x"))
+        self.assertIsNone(limiter.retry("b", "u2", "x"))
+        self.assertGreater(limiter.retry("c", "u3", "x"), 0)
 
-    def test_uso_normal_no_se_bloquea_pero_los_fallos_por_ip_si(self):
+    def test_con_la_clave_correcta_no_hay_limite_aunque_otro_falle(self):
         limiter = swauth.RateLimiter(now=lambda: 1000.0)
-        for _ in range(200):
-            self.assertIsNone(limiter.allow("1.2.3.4"))
-        for i in range(20):
-            limiter.failed(f"u{i}", "5.6.7.8")
-        self.assertGreater(limiter.allow("5.6.7.8"), 0)
-        self.assertIsNone(limiter.allow("1.2.3.4"))
+        limiter.succeeded("Ana", "buena")
+        for _ in range(30):
+            limiter.failed("Ana", "mala", "1.2.3.4")
+        for _ in range(2000):
+            self.assertIsNone(limiter.retry("1.2.3.4", "ana", "buena"))
+        self.assertGreater(limiter.retry("1.2.3.4", "Ana", "otra"), 0)
+        self.assertGreater(limiter.retry("1.2.3.4", "Bob", "x"), 0)
 
     def test_cf_ip_solo_se_acepta_desde_loopback(self):
         self.assertEqual(swauth.client_ip("127.0.0.1", "203.0.113.8"), "203.0.113.8")
