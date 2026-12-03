@@ -225,7 +225,7 @@ class CommunityStore:
     def visible(self, identity):
         with contextlib.closing(sqlite3.connect(self.database)) as con:
             row = con.execute("SELECT visible FROM profile_visibility WHERE identity=?", (identity,)).fetchone()
-        return bool(row and row[0])
+        return row is None or bool(row[0])
 
     def set_visible(self, identity, visible):
         with contextlib.closing(sqlite3.connect(self.database)) as con, con:
