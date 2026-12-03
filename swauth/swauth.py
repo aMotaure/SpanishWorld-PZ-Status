@@ -200,6 +200,9 @@ class CommunityStore:
                 "arma_favorita": self._weapon(extra.get("armaFav")),
                 "prendas": [self._worn(x) for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
                 "aspecto": self._look(extra.get("aspecto")),
+                "equipo": [{"id": re.sub(r"[^\w.\-]", "", str(x.get("id", "")))[:80],
+                            "donde": re.sub(r"[^\w .\-]", "", str(x.get("donde", "")))[:60]}
+                           for x in extra.get("equipo") or [] if isinstance(x, dict)][:12],
             })
         if extra and "perks" not in result:
             result["perks"] = extra.get("perks", {})
