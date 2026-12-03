@@ -159,6 +159,26 @@ class CommunityStore:
                 positions[key] = {"posicion": board["yo"]["posicion"], "total": board["total"]}
         return positions
 
+    @staticmethod
+    def _number(value, low, high, default):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            return default
+        return value
+
+    def _worn(self, item):
+        out = {"id": re.sub(r"[^\w.\-]", "", str(item.get("id", "")))[:80], "n": str(item.get("n", ""))[:80],
+               "tc": int(self._number(item.get("tc"), -1, 255, -1)), "bt": int(self._number(item.get("bt"), -1, 255, -1))}
+        if all(k in item for k in ("r", "g", "b")):
+            out["tinte"] = [round(float(self._number(item[k], 0, 1, 1)), 3) for k in ("r", "g", "b")]
+        return out
+
+    def _look(self, look):
+        if not isinstance(look, dict):
+            return None
+        return {"f": look.get("f") is True, "piel": int(self._number(look.get("piel"), 0, 20, 0)),
+                "pelo": str(look.get("pelo", ""))[:60], "barba": str(look.get("barba", ""))[:60],
+                "tinte": [round(float(self._number(look.get(k), 0, 1, 1)), 3) for k in ("r", "g", "b")]}
+
     def profile(self, name):
         player = next((p for p in self.players() if p["jugador"].casefold() == name.casefold()), None)
         if not player:
@@ -178,6 +198,8 @@ class CommunityStore:
                 "rasgos": [str(x)[:60] for x in extra.get("rasgos") or [] if isinstance(x, str)][:40],
                 "ropa": [str(x.get("n", ""))[:80] for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
                 "arma_favorita": self._weapon(extra.get("armaFav")),
+                "prendas": [self._worn(x) for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
+                "aspecto": self._look(extra.get("aspecto")),
             })
         if extra and "perks" not in result:
             result["perks"] = extra.get("perks", {})
