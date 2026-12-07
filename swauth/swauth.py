@@ -255,7 +255,7 @@ class CommunityStore:
         with contextlib.closing(sqlite3.connect(self.database)) as con, con:
             con.execute("INSERT INTO profile_visibility VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET visible=excluded.visible", (identity, int(visible)))
 
-    CLOTHES_KEYS = ("ropa", "prendas", "aspecto", "equipo")
+    BODY = re.compile(r"spncharcustom|muscle|slopface|hair|beard|stubble|detail_|tattoo|tatuaje|deadink|bodygrime|makeup|bandage|zeddmg|wound|scar(?!f)|^toc\.", re.I)
 
     def clothes_visible(self, identity):
         with contextlib.closing(sqlite3.connect(self.database)) as con:
@@ -272,8 +272,10 @@ class CommunityStore:
         if profile is None:
             return None
         if not (own or self.clothes_visible(target.casefold())):
-            for key in self.CLOTHES_KEYS:
-                profile.pop(key, None)
+            for key in ("ropa", "prendas"):
+                if profile.get(key):
+                    profile[key] = [x for x in profile[key] if self.BODY.search(str(x.get("id", "") if isinstance(x, dict) else x))]
+            profile.pop("equipo", None)
         return profile
 
     def gallery_list(self):

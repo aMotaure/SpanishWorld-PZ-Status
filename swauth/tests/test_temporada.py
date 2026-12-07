@@ -67,7 +67,8 @@ class TemporadaTest(unittest.TestCase):
             if ropa:
                 self.assertEqual(got, ficha)
             else:
-                self.assertEqual(sorted(got), ["jugador", "perks"])
+                self.assertEqual(sorted(got), ["aspecto", "jugador", "perks", "ropa"])
+                self.assertEqual(got["ropa"], [])
             self.assertEqual(community.profile_for("Ana", True), ficha)
 
 
