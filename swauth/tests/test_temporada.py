@@ -64,14 +64,10 @@ class TemporadaTest(unittest.TestCase):
             community.clothes_visible = lambda _i, v=ropa: v
             community.profile = lambda _n: dict(ficha)
             got = community.profile_for("Ana", False)
-            if completa and ropa:
+            if ropa:
                 self.assertEqual(got, ficha)
-            elif completa:
-                self.assertEqual(sorted(got), ["jugador", "perks"])
-            elif ropa:
-                self.assertEqual(sorted(got), ["aspecto", "equipo", "jugador", "parcial", "ropa"])
             else:
-                self.assertEqual(got, "oculta")
+                self.assertEqual(sorted(got), ["jugador", "perks"])
             self.assertEqual(community.profile_for("Ana", True), ficha)
 
 

@@ -95,6 +95,7 @@ def _metric(player, *path):
 
 class CommunityStore:
     METRIC_KEYS = ("zombis", "horas_sobrevividas", "muertes", "distancia_km", "tiempo_jugado_horas")
+    RANK_KEYS = METRIC_KEYS + ("nivel_total", "mejor_racha", "mutantes", "bandidos", "bajas_arma", "mayor_pez")
 
     def __init__(self, database, pzrank, excluded, cache_seconds=300, swp_export="", logs="", season_start=""):
         self.database, self.swp_export, self.logs = database, swp_export, logs
@@ -131,10 +132,28 @@ class CommunityStore:
                     value = season.get(source)
                     if isinstance(value, (int, float)) and (value or field != "horas_sobrevividas"):
                         player[field] = round(float(value), 2)
+                for field, source in (("zombis", "zombis"), ("distancia_km", "km")):
+                    value = row.get(source)
+                    if isinstance(value, (int, float)) and value > player.get(field, 0):
+                        player[field] = round(float(value), 2)
             player["extra"] = row
+        for player in players.values():
+            player.update(self._extra_stats(player))
         self.cached_players = list(players.values())
         self.cached_at = time.monotonic()
         return self.cached_players
+
+    def _extra_stats(self, player):
+        row = player.get("extra") or {}
+        perks = player.get("perks") or row.get("perks") or {}
+        pez, arma = row.get("mayorPez"), row.get("armaFav")
+        values = {
+            "nivel_total": sum(v for v in perks.values() if isinstance(v, (int, float))) if isinstance(perks, dict) else 0,
+            "mejor_racha": row.get("vivoMax"), "mutantes": row.get("mutantes"), "bandidos": row.get("bandidos"),
+            "bajas_arma": arma.get("bajas") if isinstance(arma, dict) else 0,
+            "mayor_pez": pez.get("cm") if isinstance(pez, dict) else 0,
+        }
+        return {k: round(float(v), 1) for k, v in values.items() if isinstance(v, (int, float)) and v > 0}
 
     def _export_rows(self):
         if not self.swp_export:
@@ -197,9 +216,9 @@ class CommunityStore:
                 "faccion": str(extra.get("faccion", ""))[:80],
                 "profesion": str(extra.get("profesion", ""))[:60],
                 "rasgos": [str(x)[:60] for x in extra.get("rasgos") or [] if isinstance(x, str)][:40],
-                "ropa": [str(x.get("n", ""))[:80] for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
+                "ropa": [str(x.get("n", ""))[:80] for x in extra.get("ropa") or [] if isinstance(x, dict)][:80],
                 "arma_favorita": self._weapon(extra.get("armaFav")),
-                "prendas": [self._worn(x) for x in extra.get("ropa") or [] if isinstance(x, dict)][:30],
+                "prendas": [self._worn(x) for x in extra.get("ropa") or [] if isinstance(x, dict)][:80],
                 "aspecto": self._look(extra.get("aspecto")),
                 "equipo": [{"id": re.sub(r"[^\w.\-]", "", str(x.get("id", "")))[:80],
                             "donde": re.sub(r"[^\w .\-]", "", str(x.get("donde", "")))[:60]}
@@ -213,13 +232,18 @@ class CommunityStore:
     def ranking(self, own_name):
         categories = {}
         players = [p for p in self.players() if p["jugador"].casefold() not in self.excluded]
-        for key in self.METRIC_KEYS:
+        for key in self.RANK_KEYS:
             rows = sorted(((p["jugador"], p[key]) for p in players if p.get(key)), key=lambda x: (-x[1], x[0].casefold()))
             if not rows:
                 continue
             ranked = [{"posicion": i + 1, "jugador": n, "valor": v} for i, (n, v) in enumerate(rows)]
             own = next((row for row in ranked if row["jugador"].casefold() == own_name.casefold()), None)
-            categories[key] = {"top": ranked[:25], "yo": own, "total": len(ranked)}
+            if own is None and own_name.casefold() in self.excluded:
+                mine = next((p for p in self.players() if p["jugador"].casefold() == own_name.casefold()), None)
+                if mine and mine.get(key):
+                    ahead = sum(1 for _, value in rows if value > mine[key])
+                    own = {"posicion": ahead + 1, "jugador": mine["jugador"], "valor": mine[key]}
+            categories[key] = {"top": ranked[:100], "yo": own, "total": len(ranked)}
         return {"categorias": categories}
 
     def visible(self, identity):
@@ -243,22 +267,13 @@ class CommunityStore:
             con.execute("INSERT INTO clothes_visibility VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET visible=excluded.visible", (identity, int(visible)))
 
     def profile_for(self, target, own):
-        """Lo que puede ver quien pregunta. None: no existe. "oculta": no se ensena nada."""
-        full = own or self.visible(target.casefold())
-        clothes = own or self.clothes_visible(target.casefold())
-        if not full and not clothes:
-            return "oculta"
+        """Las estadisticas se ven siempre; solo la ropa es opcional. None: no existe."""
         profile = self.profile(target)
         if profile is None:
             return None
-        if not clothes:
+        if not (own or self.clothes_visible(target.casefold())):
             for key in self.CLOTHES_KEYS:
                 profile.pop(key, None)
-        if not full:
-            if not any(profile.get(key) for key in self.CLOTHES_KEYS):
-                return "oculta"
-            profile = {"jugador": profile["jugador"], "parcial": True,
-                       **{key: profile[key] for key in self.CLOTHES_KEYS if key in profile}}
         return profile
 
     def gallery_list(self):
@@ -777,7 +792,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(target, str) or not 1 <= len(target) <= 48: raise ValueError("invalid_player")
                 own = target.casefold() == username.casefold()
                 profile = self.app.community.profile_for(target, own)
-                if profile == "oculta": self._json(403, {"error": "profile_hidden"}); return
                 if profile is None: self._json(404, {"error": "player_not_found"}); return
                 self._json(200, {"ficha": profile, "propia": own, "visible": self.app.community.visible(username.casefold()),
                                  "ropa_visible": self.app.community.clothes_visible(username.casefold())}); return
